@@ -1,2 +1,9 @@
+# One line ending everywhere, on every operating system. Tests read source files as text, the
+# POSIX listener script must keep LF to run, and a Windows checkout would otherwise turn LF into CRLF.
+* text=auto eol=lf
+
 # Migration files are recorded by checksum once applied. Line endings must never change.
 *.sql text eol=lf
+
+*.png binary
+*.ico binary
