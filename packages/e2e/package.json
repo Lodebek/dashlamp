@@ -1,0 +1,12 @@
+{
+  "name": "@dashlamp/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Both ends at once: the real Claude Code program on one side, a real Chrome on the other, everything else running locally.",
+  "scripts": {
+    "e2e": "node run.mjs",
+    "typecheck": "tsc --noEmit",
+    "gallery": "node gallery.mjs"
+  }
+}

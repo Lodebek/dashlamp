@@ -1,0 +1,61 @@
+{
+  "name": "@dashlamp/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Framework-agnostic API for DashLamp: relays signed replies between a phone and a PC, never decides and never executes. Fetch API in, Fetch API out.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./pglite": {
+      "types": "./dist/db/pglite.d.ts",
+      "import": "./dist/db/pglite.js"
+    },
+    "./pg": {
+      "types": "./dist/db/pg-pool.d.ts",
+      "import": "./dist/db/pg-pool.js"
+    },
+    "./migrate": {
+      "types": "./dist/db/migrate.d.ts",
+      "import": "./dist/db/migrate.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "migrations",
+    "dev"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev": "tsc -p tsconfig.build.json && node --enable-source-maps dist/dev-server.js"
+  },
+  "dependencies": {
+    "@dashlamp/core": "*",
+    "@electric-sql/pglite": "0.6.3"
+  },
+  "peerDependencies": {
+    "pg": ">=8.11"
+  },
+  "peerDependenciesMeta": {
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

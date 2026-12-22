@@ -1,0 +1,30 @@
+{
+  "name": "@dashlamp/adapter-antigravity",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Google Antigravity hook script and hooks.json installer for the DashLamp companion.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./install": {
+      "types": "./install.d.mts",
+      "default": "./install.mjs"
+    },
+    "./hook.mjs": "./hook.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "hook.mjs",
+    "install.mjs",
+    "install.d.mts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "node --check hook.mjs && node --check install.mjs",
+    "build": "node --check hook.mjs && node --check install.mjs"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

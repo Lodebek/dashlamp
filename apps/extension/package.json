@@ -1,0 +1,14 @@
+{
+  "name": "@dashlamp/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DashLamp Light: a toolbar light for Chrome and Edge showing how many of your sessions need you. Plain ES modules in src/, no build step; src/ is exactly the store package.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "zip": "node store/build-zip.mjs",
+    "dev-build": "node scripts/dev-build.mjs",
+    "icons": "node scripts/make-icons.mjs"
+  }
+}

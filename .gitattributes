@@ -1,0 +1,2 @@
+# Migration files are recorded by checksum once applied. Line endings must never change.
+*.sql text eol=lf

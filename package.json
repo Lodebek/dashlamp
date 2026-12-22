@@ -1,0 +1,28 @@
+{
+  "name": "dashlamp",
+  "private": true,
+  "version": "0.1.0",
+  "description": "See and answer your AI coding sessions from your phone.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Lodebek/dashlamp.git" },
+  "homepage": "https://github.com/Lodebek/dashlamp#readme",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @dashlamp/core && npm run build -w @dashlamp/server && npm run build -w @dashlamp/companion && npm run build -w @dashlamp/adapter-claude-code && npm run build -w @dashlamp/adapter-antigravity && npm run build -w @dashlamp/web",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "dev:api": "npm run dev -w @dashlamp/server -- --seed",
+    "dev:web": "npm run dev -w @dashlamp/web",
+    "sync:migrations": "node scripts/sync-migrations.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "@dashlamp/companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The DashLamp PC companion: a local daemon and CLI that verifies signed phone replies and answers the AI agent's hooks.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "dashlamp": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@dashlamp/core": "0.1.0",
+    "@dashlamp/adapter-claude-code": "0.1.0",
+    "@dashlamp/adapter-antigravity": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

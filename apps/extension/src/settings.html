@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>DashLamp Light settings</title>
+    <link rel="stylesheet" href="ui.css" />
+    <script type="module" src="settings.js"></script>
+  </head>
+  <body class="page">
+    <main class="wrap">
+      <span class="brandline" id="brand">DashLamp Light</span>
+      <h1>Connect your DashLamp site</h1>
+      <p class="lede">This light sits in your browser's toolbar and shows how many of your AI sessions are waiting for you. Clicking it lists them; you answer on your site, as usual.</p>
+
+      <section class="card" aria-labelledby="what-h" id="disclosure">
+        <h2 id="what-h">What this extension reads, and what it keeps</h2>
+        <ul class="facts">
+          <li data-icon="reply"><span><strong>It reads one list from your own DashLamp site</strong>, at the address you enter below: the sessions that are waiting for you, with their titles, project and PC names, and status. It checks about once a minute.</span></li>
+          <li data-icon="lock"><span><strong>It uses your sign-in on that site.</strong> It never signs or sends a reply; you answer on the site's own page.</span></li>
+          <li data-icon="shield"><span><strong>It sends nothing anywhere else.</strong> It does not read any other site or page, and has no tracking or analytics.</span></li>
+          <li data-icon="pc"><span><strong>It keeps only the address and a small copy of that list</strong>, in this browser. Remove access deletes both.</span></li>
+        </ul>
+        <p class="hint">Nothing is read until you connect.</p>
+      </section>
+
+      <section class="card" aria-labelledby="site-h">
+        <h2 id="site-h">Your DashLamp site</h2>
+
+        <div id="connected" hidden>
+          <p>Connected to <span class="connected-host" id="connected-host"></span></p>
+          <p class="muted" id="connected-state"></p>
+          <div class="row gap-above">
+            <button type="button" class="btn" id="check-now">Check now</button>
+            <button type="button" class="btn" id="sign-in" hidden>Sign in</button>
+            <button type="button" class="btn danger" id="remove">Remove access</button>
+          </div>
+          <p class="hint gap-above">Remove access forgets the address and the saved list, and gives back this browser's access to the site.</p>
+        </div>
+
+        <details class="change" id="change">
+          <summary id="change-summary">Use a different address</summary>
+          <form id="connect" class="field" novalidate>
+            <label for="address">Site address</label>
+            <input id="address" name="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="https://your-copy.amplify.app" aria-describedby="address-hint" />
+            <p class="hint" id="address-hint"></p>
+            <div class="row">
+              <button type="submit" class="btn primary" id="connect-btn">Allow access and connect</button>
+            </div>
+            <p class="hint">Your browser will ask you to allow access to that one site.</p>
+          </form>
+        </details>
+
+        <div class="result" id="result" role="status" aria-live="polite"></div>
+      </section>
+
+      <p class="hint" id="pin-tip">Tip: pin DashLamp Light to the toolbar (the puzzle-piece button, then the pin) so the light is always in view.</p>
+      <footer id="version"></footer>
+    </main>
+  </body>
+</html>

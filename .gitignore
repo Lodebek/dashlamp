@@ -1,0 +1,59 @@
+node_modules/
+dist/
+.next/
+out/
+coverage/
+.data/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+
+# Local companion state must never be committed
+.dashlamp/
+
+# Private planning notes live outside this repository. If any are copied in by mistake, keep them out.
+SPEC*.md
+REVIEW*.md
+STATUS.md
+notes/
+
+# Test runner output
+.vitest/
+
+# Private files that live one folder up
+TODO*.md
+START-HERE.md
+PLAN.md
+BUILD-LOG.md
+TRY-IT.md
+gate-tests/
+history/
+try-it/
+packages/e2e/gallery/
+
+# The npm package built by packages/companion/pack.mjs
+packages/companion/pack/
+
+# Deployment build output, deployment link and secrets, at any depth
+.amplify/
+.secrets/
+amplify.local.json
+*.pem
+
+# Compiled listener and other binaries (the listener is built on each PC, never shipped)
+*.exe
+*.dll
+*.pdb
+
+# Test artefacts and packaged archives
+test-results/
+playwright-report/
+*.tgz
+*.zip
+
+# store listing drafts: published once final
+apps/extension/store/*.md

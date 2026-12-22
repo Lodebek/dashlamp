@@ -1,0 +1,237 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens.
+ *
+ * Every colour is defined once with light-dark(): the first value is the light theme, the
+ * second the dark theme. The page follows the system setting; <html data-theme="light|dark">
+ * overrides it (see ThemeScript). Contrast was checked for every text-on-background pair the
+ * components use: body and muted text >= 4.5:1, control borders and status marks >= 3:1.
+ *
+ * Status colours have one meaning each, everywhere:
+ *   amber  = needs you (the product's signature state)
+ *   blue   = new results (finished, unread)
+ *   green  = working, delivered, verified
+ *   red    = failed, refused, revoked, risky, destructive
+ *   neutral (ink-2 on surface-2) = idle, done, offline
+ *   accent = the product's own actions and links, never a status
+ * Colour is never the only signal: every status also has a label and an icon.
+ */
+
+:root {
+  color-scheme: light dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@theme {
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-black: #000000;
+  --color-transparent: transparent;
+
+  /* Surfaces and text */
+  --color-canvas: light-dark(#f6f6f3, #0e1013);
+  --color-surface: light-dark(#ffffff, #16191d);
+  --color-surface-2: light-dark(#efefea, #1d2126);
+  --color-surface-3: light-dark(#e6e6e0, #252a30);
+  --color-line: light-dark(#e2e2da, #2b3038);
+  --color-line-strong: light-dark(#80858e, #6e7580);
+  --color-ink: light-dark(#16181b, #eceef0);
+  --color-ink-2: light-dark(#52575f, #a5acb5);
+  --color-ink-3: light-dark(#6b7079, #8d949e);
+
+  /* The one accent: cobalt */
+  --color-accent: light-dark(#2e49c9, #8fa1ff);
+  --color-accent-hover: light-dark(#263eae, #a7b5ff);
+  --color-accent-ink: light-dark(#ffffff, #0e1013);
+  --color-accent-soft: light-dark(#e8ecfc, #1e2546);
+  --color-accent-strong: light-dark(#2a42b5, #aebbff);
+
+  /* Needs you */
+  --color-amber: light-dark(#f0b43f, #f0b43f);
+  --color-amber-ink: light-dark(#2b1d02, #2b1d02);
+  --color-amber-soft: light-dark(#fdf2da, #2c2210);
+  --color-amber-strong: light-dark(#875000, #f4c468);
+  --color-amber-line: light-dark(#b47a0c, #9c7223);
+
+  /* Working, delivered */
+  --color-green: light-dark(#1e8a4a, #4cc27a);
+  --color-green-soft: light-dark(#e3f3e8, #12271b);
+  --color-green-strong: light-dark(#156336, #72d698);
+
+  /* New results (finished, unread). Text on blue-soft: 5.9:1 light, 8.6:1 dark. */
+  --color-blue: light-dark(#1f6fe0, #58a6ff);
+  --color-blue-soft: light-dark(#e4eefc, #14233a);
+  --color-blue-strong: light-dark(#0a56b8, #8cc4ff);
+  --color-blue-ink: light-dark(#ffffff, #0e1013);
+
+  /* Refused, risky */
+  --color-red: light-dark(#c23a31, #f0736b);
+  --color-red-ink: light-dark(#ffffff, #16191d);
+  --color-red-hover: light-dark(#a9302a, #f48c85);
+  --color-red-soft: light-dark(#fbe9e7, #301716);
+  --color-red-strong: light-dark(#a3271f, #ff968f);
+
+  /* Desk pane in the guided demo: always a calm dark editor panel */
+  --color-desk: #111418;
+  --color-desk-2: #1a1e24;
+  --color-desk-line: #2b3038;
+  --color-desk-ink: #e6e8eb;
+  --color-desk-ink-2: #a5acb5;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", "Roboto Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --shadow-card: 0 1px 0 0 light-dark(rgb(22 24 27 / 0.04), rgb(0 0 0 / 0.3));
+  --shadow-raised: 0 1px 2px light-dark(rgb(22 24 27 / 0.06), rgb(0 0 0 / 0.4)), 0 8px 24px -8px light-dark(rgb(22 24 27 / 0.14), rgb(0 0 0 / 0.55));
+  --shadow-sheet: 0 -8px 40px -12px light-dark(rgb(22 24 27 / 0.25), rgb(0 0 0 / 0.7));
+
+  --animate-sheet-up: sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-fade-in: fade-in 160ms ease-out;
+  --animate-toast-in: toast-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-shimmer: shimmer 1.4s ease-in-out infinite;
+  --animate-soft-pulse: soft-pulse 2.4s ease-in-out infinite;
+  --animate-spin-slow: spin 1.1s linear infinite;
+
+  @keyframes sheet-up {
+    from { transform: translateY(24px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes toast-in {
+    from { transform: translateY(8px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes shimmer {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+  @keyframes soft-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-amber) 55%, transparent); }
+    50% { box-shadow: 0 0 0 5px color-mix(in oklab, var(--color-amber) 0%, transparent); }
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+}
+
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+    scroll-padding-top: 4.5rem;
+  }
+  body {
+    min-height: 100dvh;
+    font-size: 1rem;
+    line-height: 1.5;
+    overflow-x: hidden;
+  }
+  ::selection {
+    background-color: color-mix(in oklab, var(--color-accent) 28%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  /* Inputs carry their own ring so the outline does not sit inside a border. */
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline-offset: 0;
+  }
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+  dialog::backdrop {
+    background-color: rgb(8 10 12 / 0.45);
+  }
+  /* Keep the page from scrolling behind an open sheet. */
+  html:has(dialog[open]:modal) {
+    overflow: hidden;
+  }
+  button:not(:disabled),
+  [role="button"],
+  label[for],
+  summary {
+    cursor: pointer;
+  }
+}
+
+/* Safe areas for phones with notches and home indicators (viewport-fit=cover). */
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@utility pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+@utility pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+@utility px-gutter {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+/* Long agent output and identifiers must wrap rather than push the page sideways. */
+@utility wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Visually hidden but read by screen readers. */
+@utility sr-only-focusable {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+  &:focus,
+  &:focus-visible {
+    position: fixed;
+    width: auto;
+    height: auto;
+    margin: 0;
+    clip: auto;
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

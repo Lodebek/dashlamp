@@ -1,0 +1,525 @@
+/*
+ * The web app's design tokens (apps/web/src/app/globals.css), light and dark, following the
+ * system setting. Amber means "needs you", green "all clear", red "destructive", grey "no
+ * signal"; cobalt is for the extension's own actions and links, never a status.
+ */
+:root {
+  color-scheme: light dark;
+  --canvas: #f6f6f3;
+  --surface: #ffffff;
+  --surface-2: #efefea;
+  --surface-3: #e6e6e0;
+  --line: #e2e2da;
+  --line-strong: #80858e;
+  --ink: #16181b;
+  --ink-2: #52575f;
+  --ink-3: #6b7079;
+  --accent: #2e49c9;
+  --accent-hover: #263eae;
+  --accent-ink: #ffffff;
+  --accent-soft: #e8ecfc;
+  --amber: #f0b43f;
+  --amber-ink: #2b1d02;
+  --amber-soft: #fdf2da;
+  --amber-strong: #875000;
+  --amber-line: #b47a0c;
+  --green: #1e8a4a;
+  --green-soft: #e3f3e8;
+  --green-strong: #156336;
+  --red: #c23a31;
+  --red-soft: #fbe9e7;
+  --red-strong: #a3271f;
+  --shadow-card: 0 1px 0 0 rgb(22 24 27 / 0.04);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", "Roboto Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0e1013;
+    --surface: #16191d;
+    --surface-2: #1d2126;
+    --surface-3: #252a30;
+    --line: #2b3038;
+    --line-strong: #6e7580;
+    --ink: #eceef0;
+    --ink-2: #a5acb5;
+    --ink-3: #8d949e;
+    --accent: #8fa1ff;
+    --accent-hover: #a7b5ff;
+    --accent-ink: #0e1013;
+    --accent-soft: #1e2546;
+    --amber-soft: #2c2210;
+    --amber-strong: #f4c468;
+    --amber-line: #9c7223;
+    --green: #4cc27a;
+    --green-soft: #12271b;
+    --green-strong: #72d698;
+    --red: #f0736b;
+    --red-soft: #301716;
+    --red-strong: #ff968f;
+    --shadow-card: 0 1px 0 0 rgb(0 0 0 / 0.3);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  line-height: 1.45;
+}
+h1,
+h2,
+h3,
+p,
+ul {
+  margin: 0;
+}
+ul {
+  padding: 0;
+  list-style: none;
+}
+a {
+  color: var(--accent);
+  text-decoration: none;
+  border-radius: 4px;
+}
+a:hover {
+  text-decoration: underline;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+button {
+  font: inherit;
+}
+.icon {
+  flex-shrink: 0;
+}
+.muted {
+  color: var(--ink-2);
+}
+.small {
+  font-size: 0.8125rem;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+.mark-bg {
+  fill: var(--accent);
+}
+.mark-fg {
+  stroke: var(--accent-ink);
+}
+.mark-lamp {
+  fill: var(--amber);
+  stroke: var(--accent);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Buttons, as in the web app: one filled primary per view, the rest quiet. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.9rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.875rem;
+  cursor: pointer;
+  text-decoration: none;
+}
+.btn:hover {
+  background: var(--surface-2);
+  text-decoration: none;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.btn.primary:hover {
+  background: var(--accent-hover);
+}
+.btn.danger {
+  color: var(--red-strong);
+  border-color: color-mix(in oklab, var(--red) 45%, var(--line));
+}
+.btn.danger:hover {
+  background: var(--red-soft);
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.pill.amber {
+  background: var(--amber);
+  color: var(--amber-ink);
+}
+.pill.neutral {
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- popup */
+body.popup {
+  width: 360px;
+  background: var(--canvas);
+  font-size: 0.875rem;
+}
+.popup .bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.popup .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 650;
+  font-size: 0.9375rem;
+  letter-spacing: -0.01em;
+}
+.popup .checked {
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.popup main {
+  max-height: 430px;
+  overflow-y: auto;
+  padding: 0.75rem 0.85rem 0.85rem;
+}
+.popup .foot {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  font-size: 0.8125rem;
+}
+.popup .foot a {
+  font-weight: 600;
+}
+/* Settings stays on the right when "Open queue" is hidden (not set up yet). */
+.popup .foot #open-settings {
+  margin-left: auto;
+}
+.popup .head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--ink-2);
+  text-transform: none;
+}
+.popup .head .count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.35rem;
+  height: 1.35rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--amber);
+  color: var(--amber-ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.popup .list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.popup .item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.55rem 0.7rem 0.6rem 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  text-decoration: none;
+  overflow: hidden;
+}
+.popup .item::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--amber);
+}
+.popup .item:hover {
+  background: var(--surface-2);
+  text-decoration: none;
+}
+.popup .item .meta {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  font-size: 0.75rem;
+  color: var(--ink-2);
+}
+.popup .item .where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.popup .item .where b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.popup .item .age {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+.popup .item .age.long {
+  color: var(--amber-strong);
+  font-weight: 600;
+}
+.popup .item .title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.popup .item .kind {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.15rem;
+  color: var(--ink-3);
+}
+.popup .note {
+  margin-top: 0.6rem;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+
+/* A state with no list: not set up, signed out, unreachable, all clear. */
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.35rem 0.1rem 0.15rem;
+}
+.state .glyph {
+  display: grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.state .glyph.green {
+  background: var(--green-soft);
+  color: var(--green-strong);
+}
+.state .glyph.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.state h1 {
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.state p {
+  color: var(--ink-2);
+}
+.state .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.3rem;
+}
+
+/* ---------------------------------------------------------------- settings */
+body.page {
+  min-height: 100vh;
+  font-size: 0.9375rem;
+}
+.page .wrap {
+  max-width: 38rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+.page .brandline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 650;
+  font-size: 1.0625rem;
+  letter-spacing: -0.01em;
+}
+.page h1 {
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+.page .lede {
+  color: var(--ink-2);
+  margin-top: -0.4rem;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  box-shadow: var(--shadow-card);
+  padding: 1.1rem 1.2rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.card h2 {
+  font-size: 1.0625rem;
+  line-height: 1.3;
+}
+.facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.facts li {
+  display: grid;
+  grid-template-columns: 1.25rem 1fr;
+  gap: 0.6rem;
+  align-items: start;
+}
+.facts li .icon {
+  margin-top: 0.15rem;
+  color: var(--ink-2);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.field label {
+  font-weight: 600;
+}
+.field input {
+  font: inherit;
+  font-size: 1rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  min-width: 0;
+}
+.field input:focus-visible {
+  outline-offset: 0;
+}
+.hint {
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.result {
+  border-radius: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.875rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+.result:empty {
+  display: none;
+}
+.result.info {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.result.good {
+  background: var(--green-soft);
+  color: var(--green-strong);
+}
+.result.bad {
+  background: var(--red-soft);
+  color: var(--red-strong);
+}
+.result .icon {
+  margin-top: 0.1rem;
+}
+.connected-host {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+details.change summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+details.change[open] summary {
+  margin-bottom: 0.75rem;
+}
+.page footer {
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+}
+.gap-above {
+  margin-top: 0.7rem;
+}
+details.change summary[hidden] {
+  display: none;
+}
+[hidden] {
+  display: none !important;
+}

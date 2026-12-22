@@ -1,0 +1,30 @@
+{
+  "name": "lodebek-desk",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    // The web app imports two workspace packages whose build output is not committed.
+    // Run from the workspace root: an install started inside apps/web covers that one workspace only.
+    "install": "cd ../.. && npm ci && npm run build -w @dashlamp/core -w @dashlamp/server",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify",
+    "root_directory": "apps/web"
+  },
+  "backend": {
+    // The schema is migrations/ at the repository root, not a folder beside this file: this app
+    // deploys with --filter from the workspace root, and that is where the platform looks.
+    // Those files are copies of packages/server/migrations (npm run sync:migrations; a test
+    // fails if the two ever differ).
+    "auth": {
+      // Shown to people in sign-in emails.
+      "appName": "DashLamp",
+      // A block here replaces the platform's defaults whole, so "enabled" must stay.
+      "emailAndPassword": {
+        "enabled": true,
+        "minPasswordLength": 12
+      }
+    }
+  }
+}

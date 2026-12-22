@@ -1,0 +1,3 @@
+# Written by the installer when it runs from the repository (dashlamp install-hooks --antigravity):
+# one .cmd wrapper per event beside hook.mjs, named for the hooks file that uses it.
+dashlamp-antigravity-*.cmd

@@ -1,0 +1,30 @@
+{
+  "name": "@dashlamp/core",
+  "version": "0.1.0",
+  "description": "Shared contract types and security primitives for DashLamp: canonical JSON, signed replies, tokens, pairing codes, secret scrubbing and the sync block. Zero runtime dependencies; WebCrypto only; runs in browsers and Node 22+.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@dashlamp/adapter-claude-code",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude Code hook script and settings installer for the DashLamp companion.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./install": {
+      "types": "./install.d.mts",
+      "default": "./install.mjs"
+    },
+    "./listener-setup": {
+      "types": "./listener-setup.d.mts",
+      "default": "./listener-setup.mjs"
+    },
+    "./hook.mjs": "./hook.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "hook.mjs",
+    "install.mjs",
+    "install.d.mts",
+    "listener-setup.mjs",
+    "listener-setup.d.mts",
+    "listener",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "node --check hook.mjs && node --check install.mjs && node --check listener-setup.mjs",
+    "build": "node --check hook.mjs && node --check install.mjs && node --check listener-setup.mjs"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}
