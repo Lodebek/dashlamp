@@ -1,5 +1,7 @@
 # DashLamp
 
+[![Tests](https://github.com/Lodebek/dashlamp/actions/workflows/tests.yml/badge.svg)](https://github.com/Lodebek/dashlamp/actions/workflows/tests.yml)
+
 **See and answer your AI coding sessions from your phone. Your PC keeps running them.**
 
 You start coding sessions at your desk as usual. When you walk away, a web app on your phone shows which session needs you and what it said. You type a reply, allow or deny an action, or pick an answer, and the session on your PC carries on.

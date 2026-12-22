@@ -1,0 +1,42 @@
+name: Tests
+
+# Builds everything, type-checks it and runs every unit suite on Linux and on Windows.
+# The both-ends workflow tests (packages/e2e) are not run here: they drive a real browser and a
+# real coding agent, and make model calls.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Type-check
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
