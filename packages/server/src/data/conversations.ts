@@ -114,6 +114,15 @@ export async function countLiveSigners(ownerId: string, db: Queryable, deviceIds
   return num(rows[0]?.n ?? 0);
 }
 
+/** This PC will send no page: its waiting request for the session is dropped, so it is no longer "pending". */
+export async function dropConversationRequest(ownerId: string, db: Queryable, r: { pcId: string; sessionId: string; answers: number | null }): Promise<void> {
+  await db.query(
+    `delete from public.conversation_requests
+      where owner_id = $1 and pc_device_id = $2 and session_id = $3 and ($4::bigint is null or seq <= $4::bigint)`,
+    [ownerId, r.pcId, r.sessionId, r.answers],
+  );
+}
+
 /**
  * Stores a sealed page, replacing the one with the same first turn, then keeps only the `keep`
  * most recently uploaded pages of the session and drops the request the page answers.

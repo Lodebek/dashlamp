@@ -201,7 +201,8 @@ export function runHook(
 ): Promise<HookRun> {
   return new Promise((resolve) => {
     const started = Date.now();
-    const base = { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: '1' };
+    // A state folder of its own: a hook must never write into this person's real one.
+    const base = { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: '1', DASHLAMP_HOME: tempDir() };
     const env = typeof pipe === 'string' ? { ...base, DASHLAMP_PIPE: pipe } : { ...base, DASHLAMP_PIPE: '', ...pipe.env };
     const child = spawn(process.execPath, [script, ...args], {
       env,

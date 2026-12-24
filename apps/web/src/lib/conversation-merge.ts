@@ -49,6 +49,9 @@ export interface MergedConversation {
 
 export function mergePages(pages: readonly OpenedPage[]): MergedConversation {
   if (!pages.length) return { turns: [], lowest: null, total: null, hasEarlier: false };
+  // A page with no turns at all is the PC saying it has none to give; it never takes away turns already read.
+  const withTurns = pages.filter((p) => p.page.total > 0);
+  if (withTurns.length) pages = withTurns;
   // Oldest upload first, so a later page overwrites what an earlier one said about the same index.
   const ordered = pages.map((p, i) => ({ p, i })).sort((a, b) => a.p.uploaded_at - b.p.uploaded_at || a.i - b.i);
   const byIndex = new Map<number, ConversationTurn>();

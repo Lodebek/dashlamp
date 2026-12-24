@@ -611,3 +611,28 @@ describe('what is kept', () => {
     expect(await h.sql('select 1 from public.conversation_requests')).toEqual([]);
   });
 });
+
+describe('the PC says no page is coming', () => {
+  const tell = (pc: Pc, unavailable: unknown) => h.call('POST', '/api/v1/pc/conversation', { as: { token: pc.token }, body: { unavailable } });
+
+  it('the request is no longer pending, and only that PC can say so', async () => {
+    const r = await reader('dana');
+    const other = await reader('erin');
+    await ask(r.user, r.sessionId);
+    expect((await read(r.user, r.sessionId)).body.pending).toBe(true);
+    expect((await tell(other.pc, { session_id: r.sessionId })).status).toBe(200);
+    expect((await read(r.user, r.sessionId)).body.pending).toBe(true);
+    expect((await tell(r.pc, { session_id: r.sessionId })).status).toBe(200);
+    const after = await read(r.user, r.sessionId);
+    expect(after.body.pending).toBe(false);
+    expect(after.body.pages).toEqual([]);
+  });
+
+  it('a later request than the one answered stays', async () => {
+    const r = await reader('dana');
+    const first = (await ask(r.user, r.sessionId)).body.request as number;
+    await ask(r.user, r.sessionId);
+    await tell(r.pc, { session_id: r.sessionId, answers: first });
+    expect((await read(r.user, r.sessionId)).body.pending).toBe(true);
+  });
+});

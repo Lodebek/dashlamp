@@ -195,6 +195,12 @@ export class CloudClient {
     };
   }
 
+  /** POST /api/v1/pc/conversation: no page is coming for this request, and none can be sealed to say so. */
+  async declineConversation(server: string, token: string, sessionId: string, answers: number | undefined): Promise<void> {
+    const unavailable = { session_id: sessionId, ...(answers !== undefined ? { answers } : {}) };
+    await this.request(server, '/api/v1/pc/conversation', { method: 'POST', token, body: { unavailable } });
+  }
+
   /** POST /api/v1/pc/conversation: one sealed page. The server cannot read it. */
   async uploadConversation(server: string, token: string, page: ConversationUpload): Promise<void> {
     await this.request(server, '/api/v1/pc/conversation', { method: 'POST', token, body: { page } });

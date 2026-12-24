@@ -28,6 +28,10 @@
 // camelCase payload, the continue output, cmd.exe on Windows, fail open on a non-zero exit, a
 // timeout or bad JSON. Not yet seen in the real tool: any of it at run time. See README.md.
 //
+// Shape capture: each call also appends one line to <state folder>/debug/antigravity-payload-shapes.jsonl
+// with the event, the payload's key names and each value's type and length. Never a value. At most
+// 200 lines and 64 KB (oldest dropped). Only when the state folder already exists. See README.md.
+//
 // Node built-ins only. Fails open on every error.
 
 import fs from 'node:fs';
@@ -43,6 +47,10 @@ const MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_MAX_WAIT_SECONDS = 3580;
 const RESPONSE_BUDGET_MS = { SessionStart: 3000 };
 
+const SHAPE_MAX_LINES = 200;
+const SHAPE_MAX_BYTES = 64 * 1024;
+const SHAPE_MAX_KEYS = 40;
+
 let finished = false;
 
 function finish(code, out) {
@@ -53,6 +61,50 @@ function finish(code, out) {
     process.stdout.write(out, () => process.exit(code));
   } catch {
     process.exit(code);
+  }
+}
+
+function stateFolder() {
+  return process.env.DASHLAMP_HOME || path.join(os.homedir(), '.dashlamp');
+}
+
+/** A value's type and size, and nothing of the value itself. */
+function shapeOf(v) {
+  if (v === null) return { type: 'null' };
+  if (typeof v === 'string') return { type: 'string', length: v.length };
+  if (Array.isArray(v)) return { type: 'array', length: v.length };
+  if (typeof v === 'object') return { type: 'object', length: Object.keys(v).length };
+  return { type: typeof v };
+}
+
+/** Records which fields a real payload carries (see the top of this file). Never throws. */
+function captureShape(event, payload) {
+  try {
+    if (!payload) return;
+    const home = stateFolder();
+    if (!fs.statSync(home).isDirectory()) return;
+    const dir = path.join(home, 'debug');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'antigravity-payload-shapes.jsonl');
+    const keys = {};
+    for (const k of Object.keys(payload).slice(0, SHAPE_MAX_KEYS)) {
+      // A key that does not look like a field name could be content, so only its length is kept.
+      const name = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k) ? k : `(key of length ${k.length})`;
+      keys[name] = shapeOf(payload[k]);
+    }
+    const line = JSON.stringify({ event, keys });
+    let lines = [];
+    try {
+      if (fs.statSync(file).size <= SHAPE_MAX_BYTES) lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    } catch {
+      lines = [];
+    }
+    lines.push(line);
+    lines = lines.slice(-SHAPE_MAX_LINES);
+    while (lines.length && Buffer.byteLength(lines.join('\n') + '\n') > SHAPE_MAX_BYTES) lines.shift();
+    fs.writeFileSync(file, lines.length ? lines.join('\n') + '\n' : '');
+  } catch {
+    /* fail open: this is only a diagnostic */
   }
 }
 
@@ -67,7 +119,7 @@ function finish(code, out) {
 function pipePath() {
   const override = process.env.DASHLAMP_PIPE;
   if (override) return override;
-  const home = process.env.DASHLAMP_HOME || path.join(os.homedir(), '.dashlamp');
+  const home = stateFolder();
   if (process.platform !== 'win32') return path.join(home, 'companion.sock');
   try {
     const stored = JSON.parse(fs.readFileSync(path.join(home, 'pipe-name.json'), 'utf8'));
@@ -125,18 +177,25 @@ function main() {
   const i = argv.indexOf('--max-wait');
   if (i !== -1 && Number(argv[i + 1]) > 0) maxWait = Number(argv[i + 1]);
 
+  // Read at once, so the payload's shape is recorded even when no companion is running.
+  const payloadP = readStdinJson().then((payload) => {
+    captureShape(event, payload);
+    return payload;
+  });
+  const giveUp = () => payloadP.then(() => finish(0));
+
   const pipe = pipePath();
-  if (!pipe) return finish(0);
+  if (!pipe) return giveUp();
   const sock = net.createConnection(pipe);
   let connected = false;
   const connectTimer = setTimeout(() => {
     if (!connected) {
       sock.destroy();
-      finish(0);
+      giveUp();
     }
   }, CONNECT_BUDGET_MS);
-  sock.on('error', () => finish(0));
-  sock.on('close', () => finish(0));
+  sock.on('error', giveUp);
+  sock.on('close', giveUp);
   const connectedP = new Promise((resolve) =>
     sock.once('connect', () => {
       connected = true;
@@ -145,7 +204,7 @@ function main() {
     }),
   );
 
-  Promise.all([readStdinJson(), connectedP]).then(([payload]) => {
+  Promise.all([payloadP, connectedP]).then(([payload]) => {
     if (finished) return;
     if (!payload) return finish(0);
     const request = { t: 'hook', adapter: 'antigravity', event, payload };

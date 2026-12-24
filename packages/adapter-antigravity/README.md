@@ -38,6 +38,20 @@ The companion decides, from the Stop payload (`packages/companion/src/normalize.
 - `continuationActive: true` (this turn was already continued by a Stop hook): offered like any other stop, so a conversation can go on from the phone. The docs warn Stop hooks to check this field to avoid endless loops; DashLamp cannot loop by itself, because it answers `continue` only with a new reply signed on the phone for that very stop, each reply is accepted once, and a stop nobody answers ends with no output when the wait runs out (`packages/companion/test/antigravity.test.ts`).
 - Otherwise the usual rules: held for the phone when you are away (or with `block-always`), recorded read-only at the desk.
 
+## What names a session and fills its conversation
+
+The docs list no conversation title and no response text. The companion reads both from the file the payload's `transcriptPath` names, and only when it is `<home>/.gemini/.../brain/<conversationId>/.system_generated/logs/*.jsonl` (`packages/companion/src/antigravity-transcript.ts`). Its format is not documented; the reader follows what was observed on a real install and skips anything else.
+
+- Title: the first line of the conversation's first `USER_INPUT`.
+- Last message: the last `PLANNER_RESPONSE` since the latest `USER_INPUT`, sent with the stop as Claude Code's is (scrubbed, capped).
+- Conversation: `USER_INPUT` and `PLANNER_RESPONSE` turns, tool steps as one short line each; sent only sealed. `thinking` and tool output are never read out.
+
+If the file cannot be read, `lastUserInput` names the session and each Stop adds it as one turn of the person's.
+
+## Payload shape capture
+
+Each hook call appends one line to `<state folder>/debug/antigravity-payload-shapes.jsonl`: the event, the payload's key names, and each value's type and length. Never a value. At most 200 lines and 64 KB, oldest dropped; nothing if the state folder does not exist; any failure is ignored.
+
 ## Confirmed by the docs (antigravity.google/docs/hooks, read December 20, 2026)
 
 - Global file `~/.gemini/config/hooks.json` for the app, CLI and IDE; named entries with `enabled` and event keys; handlers `{type: "command", command, timeout}` with `timeout` in seconds (default 30).
@@ -59,7 +73,6 @@ The companion decides, from the Stop payload (`packages/companion/src/normalize.
 ## Not built
 
 - Allow or deny from the phone. The docs now list a PreToolUse hook that can answer `allow`, `auto_approve`, `deny`, `ask`, `force_ask` and `deny_unless_prior_grant`, but it fires on every tool call, not only when a permission prompt would show, and there is no "waiting for permission" event. Holding it for a phone would stall every call, so it is not registered.
-- The last thing the agent said. The Stop payload has `transcriptPath` and `lastUserInput`, but the transcript format is not documented, so the phone sees that the agent stopped, not what it said.
 - Typing in Antigravity as "back at the desk". A UserPromptSubmit event is listed for app v2.39.0 in the version notes only; it is not registered. A prompt in Claude Code, or `dashlamp away off`, ends away mode.
 - The sync block at session start. SessionStart's `injectSteps` (for example `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}`) is now documented, so this could be added; the hook prints nothing at SessionStart for now.
 - Workspace hook files (`.agents/hooks.json`): only the global file is written.

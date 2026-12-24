@@ -21,6 +21,7 @@ export {
   verifyEnd,
   verifyShowCode,
   detectMadeType,
+  CONVERSATION_TURN_CHARS,
   FOLDER_LABEL_CHARS,
   folderListContext,
   MAX_OFFERED_FOLDERS,

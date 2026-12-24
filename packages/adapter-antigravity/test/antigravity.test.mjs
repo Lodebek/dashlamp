@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -40,6 +40,18 @@ const stopPayload = {
 
 let companion = null;
 const cleanups = [];
+
+// Every hook run here gets a state folder of its own, never this person's real one.
+let realHome;
+beforeAll(() => {
+  realHome = process.env.DASHLAMP_HOME;
+  process.env.DASHLAMP_HOME = makeTempDir();
+});
+afterAll(() => {
+  fs.rmSync(process.env.DASHLAMP_HOME, { recursive: true, force: true });
+  if (realHome === undefined) delete process.env.DASHLAMP_HOME;
+  else process.env.DASHLAMP_HOME = realHome;
+});
 afterEach(async () => {
   await companion?.close();
   companion = null;
@@ -388,5 +400,43 @@ describe.runIf(WIN)('the installed command, run by the real cmd.exe', () => {
       expect(r, shape).toMatchObject({ code: 0, stdout: '', stderr: '' });
       expect(r.ms, shape).toBeLessThan(3000);
     }
+  });
+});
+
+describe('antigravity hook.mjs: payload shape capture', () => {
+  const shapes = (home) => path.join(home, 'debug', 'antigravity-payload-shapes.jsonl');
+
+  it('records key names, types and lengths, never a value, even with no companion running', async () => {
+    const home = tempDir();
+    const r = await runHook(HOOK, ['Stop'], { ...stopPayload, 'C:\\secret\\path': 'x' }, { DASHLAMP_PIPE: testPipePath(), DASHLAMP_HOME: home });
+    expect(r).toMatchObject({ code: 0, stdout: '' });
+    const text = fs.readFileSync(shapes(home), 'utf8');
+    const row = JSON.parse(text.trim());
+    expect(row.event).toBe('Stop');
+    expect(row.keys.lastUserInput).toEqual({ type: 'string', length: stopPayload.lastUserInput.length });
+    expect(row.keys.workspacePaths).toEqual({ type: 'array', length: 1 });
+    expect(row.keys.fullyIdle).toEqual({ type: 'boolean' });
+    for (const secret of ['Refactor', 'billing', 'demo-project', 'conv-1234', 'gemini', 'secret']) expect(text).not.toContain(secret);
+  });
+
+  it('keeps at most 200 lines and 64 KB', async () => {
+    const home = tempDir();
+    fs.mkdirSync(path.join(home, 'debug'));
+    fs.writeFileSync(shapes(home), '{"old":1}\n'.repeat(500));
+    await runHook(HOOK, ['SessionStart'], stopPayload, { DASHLAMP_PIPE: testPipePath(), DASHLAMP_HOME: home });
+    const lines = fs.readFileSync(shapes(home), 'utf8').trim().split('\n');
+    expect(lines.length).toBeLessThanOrEqual(200);
+    expect(JSON.parse(lines.at(-1)).event).toBe('SessionStart');
+    expect(fs.statSync(shapes(home)).size).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it('a capture that cannot be written changes nothing, and no state folder is created', async () => {
+    const home = tempDir();
+    fs.writeFileSync(path.join(home, 'debug'), 'not a folder');
+    const r = await runHook(HOOK, ['Stop'], stopPayload, { DASHLAMP_PIPE: testPipePath(), DASHLAMP_HOME: home });
+    expect(r).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    const missing = path.join(tempDir(), 'none');
+    await runHook(HOOK, ['Stop'], stopPayload, { DASHLAMP_PIPE: testPipePath(), DASHLAMP_HOME: missing });
+    expect(fs.existsSync(missing)).toBe(false);
   });
 });

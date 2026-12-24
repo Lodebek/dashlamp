@@ -158,6 +158,24 @@ export function statusLine(item: Row, now: number, list: QueueList = listOf(item
   }
 }
 
+/**
+ * What the agent last said (or asked), as one plain line for a row; null when the page was not given
+ * it. A permission request is not something the agent said, so it has none.
+ */
+export function saidLine(wait: Row['wait']): string | null {
+  if (!wait || wait.kind === 'permission') return null;
+  const text = wait.kind === 'question' ? (wait.detail?.questions?.[0]?.question ?? '') : (wait.assistant_excerpt ?? '');
+  const line = text
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/\*\*|`+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+  return line === '' ? null : line;
+}
+
 /** Whether a Mark read / Mark unread control applies, and which. Needs you and Working never have one. */
 export function markAction(item: Row): 'read' | 'unread' | null {
   const { session } = item;

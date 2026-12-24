@@ -15,7 +15,8 @@ import { sleep, until } from './claude.js';
 import { REAL_WINDOW } from './confirm-window.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const CLI = path.join(ROOT, 'packages/companion/dist/cli.js');
+// DASHLAMP_E2E_CLI: a companion built elsewhere, for when dist/ is the copy this PC is running.
+const CLI = process.env.DASHLAMP_E2E_CLI || path.join(ROOT, 'packages/companion/dist/cli.js');
 const HOOK = path.join(ROOT, 'packages/adapter-claude-code/hook.mjs');
 export const WEB = 'http://localhost:3210';
 const API = 'http://localhost:3211';
@@ -54,6 +55,8 @@ export interface StackOptions {
   browserArgs?: string[];
   /** Keep the throwaway database on disk (in the run's temporary folder) instead of in memory. */
   databaseOnDisk?: boolean;
+  /** A home folder for the companion alone, for a scenario with files a tool would keep under it. */
+  userHome?: string;
 }
 
 async function answers(url: string): Promise<boolean> {
@@ -71,6 +74,7 @@ function killTree(child: ChildProcess | null): void {
 }
 
 export async function startStack(opts: StackOptions = {}): Promise<Stack> {
+  const opts_ = opts; // startCompanion has options of its own, by the same name
   // Another run of this rig may be using the ports. Wait for it instead of failing, so two
   // workers can take turns. A small random delay keeps two waiters from starting together.
   const waitUntil = Date.now() + 20 * 60_000;
@@ -161,7 +165,8 @@ export async function startStack(opts: StackOptions = {}): Promise<Stack> {
   const startCompanion = async (opts: { confirmWindow?: boolean } = {}): Promise<void> => {
     // The real window is topmost on this desktop, so runs keep it off except where it is the thing under test.
     if (opts.confirmWindow && !REAL_WINDOW) throw new Error('The real window needs DASHLAMP_E2E_REAL_WINDOW=1.');
-    const companionEnv = { ...env, DASHLAMP_CONFIRM_WINDOW: opts.confirmWindow ? '' : 'off' };
+    const userHome = opts_.userHome ? { HOME: opts_.userHome, USERPROFILE: opts_.userHome } : {};
+    const companionEnv = { ...env, ...userHome, DASHLAMP_CONFIRM_WINDOW: opts.confirmWindow ? '' : 'off' };
     companion = keep('companion', spawn(process.execPath, [CLI, 'start'], { env: companionEnv, windowsHide: true }));
     await until(() => /Paired: yes/.test(cli('status')) && !/not running/i.test(cli('status')), 'the companion to start', 30_000);
   };

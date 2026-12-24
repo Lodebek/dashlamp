@@ -41,6 +41,7 @@ import type { CodeWindow, PhoneConfirm, PhoneConfirmAnswer } from './confirm.js'
 import { parseLockNotice, riskyTool } from '@dashlamp/core';
 import { unlockRefusal } from './locks.js';
 import * as C from './core.js';
+import { antigravitySummary, antigravityTranscript } from './antigravity-transcript.js';
 import { answerRequest, readRequest } from './conversation.js';
 import { addTurn, findMadeFiles, writtenPaths } from './made-files.js';
 import { openSealed } from '@dashlamp/core';
@@ -59,6 +60,7 @@ import {
   permissionSummary,
   questionsExcerpt,
   type HookFacts,
+  typedPart,
 } from './normalize.js';
 import { statePath } from './paths.js';
 import type { EndResult, Notifier, SessionLauncher } from './launcher.js';
@@ -226,6 +228,9 @@ interface Delivering {
   notes?: number;
 }
 
+/** The most turns kept for a session whose conversation is built from hook calls. */
+const MAX_HOOK_TURNS = 100;
+
 /** How long a verified reply may wait for a working session to stop. */
 const HELD_REPLY_SECONDS = 12 * 3600;
 /** How long a written delivery may wait to be picked up before it is taken back and the phone told. */
@@ -241,22 +246,7 @@ export interface SyncOutcome {
 
 export type CommandResponse = { t: 'cmd_result'; ok: true; [k: string]: unknown } | { t: 'cmd_result'; ok: false; message: string };
 
-/**
- * What the person typed, without the blocks an editor or extension puts around it. The VS Code
- * panel sends prompts like "<browser_instruction>...</browser_instruction>\nthe real text"
- * (seen December 19, 2026), and the first line of that is not a title anyone wrote. Only paired
- * tags whose name has an underscore or a hyphen are removed (browser_instruction, system-reminder,
- * ide_selection); ordinary HTML such as <div> in a prompt is left alone.
- */
-export function typedPart(prompt: string): string {
-  let out = prompt;
-  for (let i = 0; i < 20; i++) {
-    const next = out.replace(/<([a-z][a-z0-9]*[_-][a-z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '');
-    if (next === out) break;
-    out = next;
-  }
-  return out.trim();
-}
+export { typedPart };
 
 export class Daemon {
   readonly home: string;
@@ -1011,6 +1001,15 @@ export class Daemon {
       s.title = C.clean(facts.sessionTitle, C.CAPS.title).text;
       s.title_source = 'tool';
     }
+    if (facts.brainTranscript) s.brain_transcript = facts.brainTranscript;
+    if (facts.rootSessionId) s.root_session = facts.rootSessionId;
+    // The conversation's first words name it; without its file, the latest ones do until the file is read.
+    if (facts.firstPrompt && !s.titled_first && s.title_source !== 'tool') {
+      s.titled_first = true;
+      s.title_source = 'folder';
+      this.nameFromPrompt(s, facts.firstPrompt);
+    }
+    if (facts.latestPrompt) this.nameFromPrompt(s, typedPart(facts.latestPrompt));
     if (facts.transcriptPath) s.transcript_path = facts.transcriptPath;
     // The folder is the one the session started in; later hooks can report where a command moved to, which must not widen it.
     if (facts.cwd && (!s.folder || (req.event === 'SessionStart' && (facts.source === 'startup' || facts.source === 'resume')))) s.folder = facts.cwd;
@@ -1018,6 +1017,29 @@ export class Daemon {
     s.updated_at = now;
     this.markDirty();
     return s;
+  }
+
+  /** The person's words name a session that has only its folder's name, and are what it was last asked. */
+  private nameFromPrompt(s: SessionRecord, typed: string): void {
+    if (typed === '') return;
+    const firstLine = typed.split(/\r?\n/)[0] ?? '';
+    if (s.title_source === 'folder' && firstLine !== '') {
+      s.title = C.clean(firstLine, C.CAPS.title).text;
+      s.title_source = 'prompt';
+    }
+    s.current_task = C.clean(typed, C.CAPS.currentTask).text;
+  }
+
+  /** Adds what the person asked to the conversation built from hook calls (see SessionRecord.hook_turns). */
+  private keepTurn(s: SessionRecord, typed: string, continued: boolean): void {
+    if (typed === '') return;
+    const text = C.scrub(typed.slice(0, C.CONVERSATION_TURN_CHARS)).text;
+    const turns = (s.hook_turns ??= []);
+    // A continuation (a reply from a device) stops again with the same latest words: not a new turn.
+    if (continued && turns[turns.length - 1]?.text === text) return;
+    turns.push({ text, at: this.nowSec() });
+    if (turns.length > MAX_HOOK_TURNS) turns.splice(0, turns.length - MAX_HOOK_TURNS);
+    this.markDirty();
   }
 
   private setStatus(s: SessionRecord, status: SessionStatus): void {
@@ -1137,6 +1159,7 @@ export class Daemon {
     this.refreshAway();
     const facts = hookFacts(req.adapter, req.payload);
     if (!facts.toolSessionId) return PASS;
+    if (req.adapter === 'antigravity') await this.readAntigravity(req, facts);
     switch (req.event) {
       case 'SessionStart':
         return this.onSessionStart(req, facts);
@@ -1155,6 +1178,16 @@ export class Daemon {
       default:
         return PASS;
     }
+  }
+
+  /** Adds what the hook payload does not carry from the conversation file it names. */
+  private async readAntigravity(req: HookRequest, facts: HookFacts): Promise<void> {
+    const file = antigravityTranscript(req.payload.transcriptPath, facts.toolSessionId!);
+    if (!file) return;
+    const { first, said } = await antigravitySummary(file);
+    facts.brainTranscript = file;
+    if (first) facts.firstPrompt = first;
+    facts.lastMessage = said;
   }
 
   private onSessionStart(req: HookRequest, facts: HookFacts): HookResult {
@@ -1196,14 +1229,7 @@ export class Daemon {
     // A session started from a device opens with a fixed first line; the words under it are the task.
     const prompt = facts.prompt ?? '';
     const typed = wokenByReply ? '' : typedPart(C.START_FRAME_RE.exec(prompt)?.[2] ?? prompt);
-    if (typed !== '') {
-      const firstLine = typed.split(/\r?\n/)[0] ?? '';
-      if (s.title_source === 'folder' && firstLine !== '') {
-        s.title = C.clean(firstLine, C.CAPS.title).text;
-        s.title_source = 'prompt';
-      }
-      s.current_task = C.clean(typed, C.CAPS.currentTask).text;
-    }
+    this.nameFromPrompt(s, typed);
     // A new prompt: any finish before it is no longer unread, and a new turn begins (its length is measured to the next stop).
     this.read.ownPrompt(s, this.nowSec());
     this.setStatus(s, 'WORKING');
@@ -1233,6 +1259,7 @@ export class Daemon {
 
   private onStop(req: HookRequest, facts: HookFacts, conn: Conn): Promise<HookResult> | HookResult {
     const s = this.session(req, facts);
+    if (facts.latestPrompt) this.keepTurn(s, typedPart(facts.latestPrompt), facts.continued === true);
     if (facts.deskSignal) {
       // The user stopped the agent at the desk.
       this.deskActivity(s.key);
@@ -2521,10 +2548,11 @@ export class Daemon {
                 if (made) await this.shareList(made);
                 await this.retrying(() => this.cloud.uploadConversation(creds.server_url, creds.token, page));
               },
+              decline: (sessionId, answers) => this.retrying(() => this.cloud.declineConversation(creds.server_url, creds.token, sessionId, answers)),
               log: this.log,
               logSkips: !this.reportedConversations.has(key),
             });
-            if (outcome === 'sent') {
+            if (outcome !== 'skipped') {
               this.answeredConversations.add(key);
               if (this.answeredConversations.size > 200) this.answeredConversations.delete(this.answeredConversations.values().next().value as string);
             } else {

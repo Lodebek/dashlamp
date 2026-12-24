@@ -432,15 +432,16 @@ describe('a conversation request for a seen session', () => {
     await hh.daemon.syncNow();
     await hh.daemon.syncNow();
     await sleep(200);
-    expect(hh.cloud.conversationUploads).toHaveLength(0);
+    // A tab has no conversation: told so once, with a page that holds nothing.
+    expect(hh.cloud.conversationUploads.map((u) => (u as { page: { total: number } }).page.total)).toEqual([0]);
 
     hh.cloud.conversationRequests = [{ session_id: S1, before: null, requested_at: Math.floor(Date.now() / 1000) + 1 }];
     await hh.daemon.syncNow();
-    await waitFor(() => hh.cloud.conversationUploads.length === 1, 8000, 'the sealed page');
-    const up = hh.cloud.conversationUploads[0] as { page: { session_id: string; total: number } };
+    await waitFor(() => hh.cloud.conversationUploads.length === 2, 8000, 'the sealed page');
+    const up = hh.cloud.conversationUploads[1] as { page: { session_id: string; total: number } };
     expect(up.page.session_id).toBe(S1);
     expect(up.page.total).toBe(2);
-    expect(hh.cloud.conversationUploadRaw[0]).not.toContain('Please build the app');
+    expect(hh.cloud.conversationUploadRaw[1]).not.toContain('Please build the app');
   });
 });
 

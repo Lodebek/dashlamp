@@ -35,7 +35,7 @@ import {
 import { requireToken } from '../auth/guards.js';
 import type { ConversationUploadResponse } from '../api-types.js';
 import type { Ctx } from '../context.js';
-import { countLiveSigners, listConversationRequests, pcHasSession, savePage } from '../data/conversations.js';
+import { countLiveSigners, dropConversationRequest, listConversationRequests, pcHasSession, savePage } from '../data/conversations.js';
 import { listEnabledRules, listEventsAfter } from '../data/decisions.js';
 import { listFileRequests } from '../data/files.js';
 import { listDropRequests } from '../data/drops.js';
@@ -342,7 +342,15 @@ export async function pcConversationUpload(ctx: Ctx): Promise<Response> {
   const pc = await requireToken(ctx, ['pc']);
   const ownerId = pc.ownerId;
   const pcId = pc.deviceId!;
-  const body = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['page']);
+  const body = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['page', 'unavailable']);
+  if (body['unavailable'] !== undefined) {
+    // No page is coming, and the PC had no device to seal one for that could say so.
+    const u = expectObject(body['unavailable'], ['session_id', 'answers'], 'The notice');
+    const answers = u['answers'] === undefined ? null : reqInt(u, 'answers', 0, Number.MAX_SAFE_INTEGER);
+    await dropConversationRequest(ownerId, svc.db, { pcId, sessionId: reqUuid(u, 'session_id'), answers });
+    const res: ConversationUploadResponse = { stored: true };
+    return ok(res);
+  }
   const page = expectObject(body['page'], ['session_id', 'first', 'total', 'sealed', 'signature', 'answers'], 'The page');
   const answers = page['answers'] === undefined ? null : reqInt(page, 'answers', 0, Number.MAX_SAFE_INTEGER);
   const signature = optSignature(page);

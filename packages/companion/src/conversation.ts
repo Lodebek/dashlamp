@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { pcSignedText, type ConversationRequest, type ConversationUpload, type PhoneDevicePublic } from '@dashlamp/core';
+import { AntigravityReader, antigravityTranscript } from './antigravity-transcript.js';
 import * as C from './core.js';
 import type { Logger } from './log.js';
 import type { SessionRecord, TrustStore } from './stores.js';
@@ -28,7 +29,10 @@ const turnCache = new Map<string, CachedTurns>();
  * streamed line by line (they can be tens of megabytes). A repeat call for a file whose size and
  * modified time are unchanged is answered from memory.
  */
-export async function readTurns(file: string): Promise<C.ConversationTurn[] | null> {
+export async function readTurns(
+  file: string,
+  makeReader: () => { push(line: string): void; turns(): C.ConversationTurn[] } = () => new C.ConversationReader(),
+): Promise<C.ConversationTurn[] | null> {
   let st: fs.Stats;
   try {
     st = await fs.promises.stat(file);
@@ -42,7 +46,7 @@ export async function readTurns(file: string): Promise<C.ConversationTurn[] | nu
     turnCache.set(file, hit);
     return hit.turns;
   }
-  const reader = new C.ConversationReader();
+  const reader = makeReader();
   const stream = fs.createReadStream(file, { encoding: 'utf8' });
   try {
     const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -102,6 +106,8 @@ export interface AnswerInput {
   trust: TrustStore;
   pcDeviceId: string;
   upload: (page: ConversationUpload) => Promise<void>;
+  /** Tells the server no page is coming, for when none can be sealed. */
+  decline?: (sessionId: string, answers: number | undefined) => Promise<void>;
   /** Signs the page with this PC's key (pckeys.ts). */
   sign?: (text: string) => Promise<string>;
   log: Logger;
@@ -110,26 +116,47 @@ export interface AnswerInput {
 }
 
 /**
- * Answers one request: 'sent' once a sealed page was uploaded, otherwise 'skipped' with one log
- * line naming the reason. A failed upload throws.
+ * Answers one request, always, so the device never waits for nothing: 'sent' once a sealed page
+ * with the conversation was uploaded; 'declined' when there is none to give and the device was told
+ * (a sealed page with no turns, which it shows as "no conversation", or, with no device to seal for,
+ * a plain "not coming"); 'skipped' when it could not be told. Each refusal logs one line naming the
+ * reason. A failed upload throws.
  */
-export async function answerRequest(a: AnswerInput): Promise<'sent' | 'skipped'> {
-  const skip = (reason: string): 'skipped' => {
+export async function answerRequest(a: AnswerInput): Promise<'sent' | 'declined' | 'skipped'> {
+  const logSkip = (reason: string): void => {
     if (a.logSkips !== false) a.log.info('conversation_skipped', { session_id: a.request.session_id, reason });
-    return 'skipped';
   };
-  if (!a.share) return skip('sharing_off');
-  if (!a.session) return skip('unknown_session');
-  if (!a.session.transcript_path) return skip('no_transcript_path');
   const readers = await pickReaders(a.phones, a.trust);
-  if (readers.length === 0) return skip('no_trusted_reader');
-  const turns = await readTurns(a.session.transcript_path);
-  if (!turns) return skip('transcript_unreadable');
+  let turns: C.ConversationTurn[] = [];
+  let refused: string | null = null;
+  if (!a.share) refused = 'sharing_off';
+  else if (!a.session) refused = 'unknown_session';
+  else if (a.session.transcript_path) {
+    const read = await readTurns(a.session.transcript_path);
+    if (read) turns = read;
+    else refused = 'transcript_unreadable';
+  } else {
+    // Antigravity: its conversation file, checked again (it may have been replaced since); else what the hooks carried.
+    const tool = a.session.key.slice(a.session.key.indexOf(':') + 1);
+    const file = a.session.brain_transcript ? antigravityTranscript(a.session.brain_transcript, tool) : null;
+    const read = file ? await readTurns(file, () => new AntigravityReader()) : null;
+    if (read?.length) turns = read;
+    else if (a.session.hook_turns?.length) turns = a.session.hook_turns.map((t) => ({ who: 'you' as const, text: t.text, at: t.at }));
+    else refused = a.session.brain_transcript ? 'transcript_unreadable' : 'no_transcript_path';
+  }
+  if (readers.length === 0) {
+    logSkip(refused ?? 'no_trusted_reader');
+    if (!a.decline) return 'skipped';
+    await a.decline(a.request.session_id, a.request.seq);
+    return 'declined';
+  }
+  if (refused) logSkip(refused);
   const page = C.conversationPage(turns, a.request.before ?? undefined);
   const context = C.conversationContext({ session_id: a.request.session_id, pc_device_id: a.pcDeviceId, first: page.first, total: page.total });
   const sealed = await C.sealFor(readers, JSON.stringify(page), context);
   const signature = a.sign ? await a.sign(pcSignedText('conversation', context, sealed)) : undefined;
   await a.upload({ session_id: a.request.session_id, first: page.first, total: page.total, sealed, ...(signature ? { signature } : {}), ...(a.request.seq !== undefined ? { answers: a.request.seq } : {}) });
+  if (refused) return 'declined';
   a.log.info('conversation_sent', { session_id: a.request.session_id, readers: readers.length, turns: page.turns.length });
   return 'sent';
 }

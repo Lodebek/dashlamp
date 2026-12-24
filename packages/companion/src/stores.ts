@@ -258,6 +258,18 @@ export interface SessionRecord {
   current_task?: string;
   /** Claude Code's transcript file for this session. Read on request; never uploaded. */
   transcript_path?: string;
+  /**
+   * For a tool with no transcript this program can read (Antigravity): what the person asked, as the
+   * hooks delivered it, one entry per stop, oldest first (scrubbed and capped). Kept on this PC and
+   * sent only as a sealed conversation page.
+   */
+  hook_turns?: { text: string; at: number }[];
+  /** Antigravity's conversation file, as the hook named it and this program checked it. Read here; never uploaded. */
+  brain_transcript?: string;
+  /** The title came from the conversation's first words, so later ones do not replace it. */
+  titled_first?: boolean;
+  /** Antigravity: the top-level conversation a helper's conversation belongs to. Recorded only. */
+  root_session?: string;
   last_event_seq: number;
   shown_rule_ids: string[];
   updated_at: number;

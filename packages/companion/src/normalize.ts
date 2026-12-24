@@ -35,6 +35,16 @@ export interface HookFacts {
   cwd: string | null;
   /** UserPromptSubmit. */
   prompt?: string;
+  /** The person's latest words, from a tool that has no prompt event and sends them with its other events. */
+  latestPrompt?: string;
+  /** Antigravity: the person's first words in the conversation, from its transcript. */
+  firstPrompt?: string;
+  /** Antigravity: the conversation file the hook named, once checked (antigravity-transcript.ts). Never uploaded. */
+  brainTranscript?: string;
+  /** Antigravity: the top-level conversation, when this one is a helper's. Recorded, not used yet. */
+  rootSessionId?: string;
+  /** Stop: the tool says this turn was continued by a Stop hook, so latestPrompt may be the earlier one again. */
+  continued?: boolean;
   /** Stop: what the agent last said. Empty when the tool does not provide it. */
   lastMessage?: string;
   /** A title the tool already gave the session. */
@@ -100,10 +110,38 @@ export function transcriptPathOf(v: unknown): string | undefined {
   return path.posix.isAbsolute(v) || path.win32.isAbsolute(v) ? v : undefined;
 }
 
+/**
+ * What the person typed, without the blocks an editor or extension puts around it. The VS Code
+ * panel sends prompts like "<browser_instruction>...</browser_instruction>\nthe real text"
+ * (seen December 19, 2026), and the first line of that is not a title anyone wrote. Only paired
+ * tags whose name has an underscore or a hyphen are removed (browser_instruction, system-reminder,
+ * ide_selection); ordinary HTML such as <div> in a prompt is left alone.
+ */
+export function typedPart(prompt: string): string {
+  let out = prompt;
+  for (let i = 0; i < 20; i++) {
+    const next = out.replace(/<([a-z][a-z0-9]*[_-][a-z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out.trim();
+}
+
+/**
+ * Antigravity's lastUserInput as the person typed it. The docs do not say whether it can arrive
+ * inside a <USER_REQUEST> wrapper; if it does, the words are inside it.
+ */
+export function userInput(v: unknown): string | undefined {
+  const raw = str(v)?.slice(0, 20_000);
+  if (raw === undefined) return undefined;
+  return /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(raw)?.[1] ?? raw;
+}
+
 export function hookFacts(adapter: AdapterId, payload: Record<string, unknown>): HookFacts {
   if (adapter === 'antigravity') {
-    // Antigravity: camelCase. No last message on Stop (only a transcript path whose format is
-    // undocumented), no prompt event. lastUserInput is the latest prompt, not a desk signal.
+    // Antigravity: camelCase. No last message in the payload (the daemon reads it from the
+    // transcript the payload names), no prompt event, no conversation title. lastUserInput is the
+    // latest prompt: it names a session with no readable transcript, and is not a desk signal.
     //
     // Not waiting for the person (docs, antigravity.google/docs/hooks): fullyIdle false means
     // background commands or tasks are still running; MAX_FORCED_INVOCATIONS means Antigravity
@@ -119,6 +157,10 @@ export function hookFacts(adapter: AdapterId, payload: Record<string, unknown>):
       toolSessionId: idString(payload.conversationId),
       cwd: str(payload.cwd, 4000) ?? workspace ?? null,
       lastMessage: '',
+      latestPrompt: userInput(payload.lastUserInput),
+      // executionNum is the reliable sign: some builds leave continuationActive false after a continue.
+      continued: payload.continuationActive === true || (typeof payload.executionNum === 'number' && payload.executionNum > 0),
+      ...(idString(payload.rootConversationId) ? { rootSessionId: idString(payload.rootConversationId)! } : {}),
       deskSignal: payload.terminationReason === 'USER_CANCELED',
       notWaiting: payload.fullyIdle === false || payload.terminationReason === 'MAX_FORCED_INVOCATIONS',
     };

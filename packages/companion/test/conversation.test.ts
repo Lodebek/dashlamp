@@ -19,7 +19,7 @@ import {
 } from '@dashlamp/core';
 import { pickReaders, readTurns } from '../src/conversation.js';
 import { TrustStore } from '../src/stores.js';
-import { CLAUDE_HOOK, cleanupTemps, runHook, sleep, startHarness, tempDir, waitFor, type Harness } from './helpers/harness.js';
+import { ANTIGRAVITY_HOOK, CLAUDE_HOOK, cleanupTemps, runHook, sleep, startHarness, tempDir, waitFor, type Harness } from './helpers/harness.js';
 import { claudePayloads } from './helpers/payloads.js';
 import { FakePhone } from './helpers/phone.js';
 
@@ -221,19 +221,73 @@ describe('a conversation request, end to end', () => {
     expect((hh.cloud.conversationUploads as { page: { answers?: number } }[]).map((u) => u.page.answers)).toEqual([41, 42]);
   });
 
-  it('uploads nothing when sharing conversations is turned off', async () => {
+  /** Opens an uploaded page as the phone would. */
+  async function opened(hh: Harness, sessionId: string, at = 0): Promise<ConversationPage> {
+    const up = hh.cloud.conversationUploads[at] as { page: { first: number; total: number; sealed: unknown } };
+    const context = conversationContext({ session_id: sessionId, pc_device_id: hh.cloud.pcDeviceId, first: up.page.first, total: up.page.total });
+    return JSON.parse(await openSealed(up.page.sealed as never, hh.phone.deviceId, hh.phone.reading!.privateKey, context)) as ConversationPage;
+  }
+
+  it('sharing conversations turned off: answers at once with a sealed page that holds nothing', async () => {
     const { hh, sessionId } = await start({ share_conversation: false });
     await requestAndSync(hh, sessionId);
-    await sleep(300);
-    expect(hh.cloud.conversationUploads).toHaveLength(0);
+    await waitFor(() => hh.cloud.conversationUploads.length === 1, 8000, 'the answer');
+    expect((await opened(hh, sessionId)).turns).toEqual([]);
     const st = (await hh.daemon.handleCommand({ t: 'cmd', cmd: 'status' })) as Record<string, unknown>;
     expect(st.conversations_shared).toBe(false);
   });
 
-  it('uploads nothing when no trusted device can read', async () => {
+  it('a transcript that cannot be read: answers at once with a sealed page that holds nothing, once', async () => {
+    const { hh, sessionId } = await start();
+    fs.rmSync(path.join(hh.home, 'transcript.jsonl'));
+    await requestAndSync(hh, sessionId);
+    await waitFor(() => hh.cloud.conversationUploads.length === 1, 8000, 'the answer');
+    expect((await opened(hh, sessionId)).total).toBe(0);
+    await hh.daemon.handleCommand({ t: 'cmd', cmd: 'sync' });
+    await sleep(200);
+    expect(hh.cloud.conversationUploads).toHaveLength(1);
+  });
+
+  it('no trusted device can read: tells the server no page is coming, and sends no page', async () => {
     const { hh, sessionId } = await start({}, false);
     await requestAndSync(hh, sessionId);
-    await sleep(300);
-    expect(hh.cloud.conversationUploads).toHaveLength(0);
+    await waitFor(() => hh.cloud.conversationUploads.length === 1, 8000, 'the notice');
+    expect(hh.cloud.conversationUploads[0]).toEqual({ unavailable: { session_id: sessionId } });
+  });
+
+  it('Antigravity: two stops make two turns, sealed; a continuation of the same words adds none', async () => {
+    const hh = await startHarness({});
+    h = hh;
+    await hh.phone.makeReadingKey();
+    hh.cloud.phones = [hh.phone.listing()];
+    const stop = (lastUserInput: string | undefined, over: Record<string, unknown> = {}) =>
+      runHook(ANTIGRAVITY_HOOK, ['Stop'], { conversationId: 'ag-turns', cwd: 'C:\\work\\ag', fullyIdle: false, lastUserInput, ...over }, hh.pipe);
+    await stop('Add a dark theme');
+    await stop('Now do the settings page');
+    await stop('Now do the settings page', { continuationActive: true });
+    const st = (await hh.daemon.handleCommand({ t: 'cmd', cmd: 'status' })) as Record<string, unknown>;
+    const sessionId = (st.sessions as { session_id: string }[])[0]!.session_id;
+    await requestAndSync(hh, sessionId);
+    await waitFor(() => hh.cloud.conversationUploads.length === 1, 8000, 'the sealed page');
+    const page = await opened(hh, sessionId);
+    expect(isConversationPage(page)).toBe(true);
+    expect(page.turns.map((t) => [t.who, t.text])).toEqual([
+      ['you', 'Add a dark theme'],
+      ['you', 'Now do the settings page'],
+    ]);
+    expect(hh.cloud.conversationUploadRaw[0]).not.toContain('dark theme');
+  });
+
+  it('a session with nothing to read (no transcript, no words from the hooks): answers with no turns', async () => {
+    const hh = await startHarness({});
+    h = hh;
+    await hh.phone.makeReadingKey();
+    hh.cloud.phones = [hh.phone.listing()];
+    await runHook(ANTIGRAVITY_HOOK, ['Stop'], { conversationId: 'ag-none', cwd: 'C:\\work\\ag', fullyIdle: false }, hh.pipe);
+    const st = (await hh.daemon.handleCommand({ t: 'cmd', cmd: 'status' })) as Record<string, unknown>;
+    const sessionId = (st.sessions as { session_id: string }[])[0]!.session_id;
+    await requestAndSync(hh, sessionId);
+    await waitFor(() => hh.cloud.conversationUploads.length === 1, 8000, 'the answer');
+    expect((await opened(hh, sessionId)).turns).toEqual([]);
   });
 });

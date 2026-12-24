@@ -15,6 +15,11 @@ import type { SessionFiles } from '@/lib/made-files';
 const POLL_MS = 1000;
 const POLL_TICKS = 40;
 const POLL_EVERY_SECOND_FOR = 12;
+/**
+ * The longest a spinner stays, whatever happens to the requests behind it (one that never settles,
+ * or a session that keeps changing and so keeps asking again).
+ */
+const SPINNER_CEILING_MS = 45_000;
 /** The most often a session that changed asks its PC for newer turns. */
 const REFRESH_EVERY_MS = 10_000;
 
@@ -26,7 +31,8 @@ const REFRESH_EVERY_MS = 10_000;
  *   ready        turns are loaded
  *   empty        the PC answered and there is no conversation (a tool that does not keep one)
  *   no_answer    the PC did not answer in time
- *   unconfirmed  the PC sent pages this device could not open, or does not trust it yet
+ *   unconfirmed  the PC sent pages this device could not open, or does not trust it yet (it may
+ *                have answered that it has no device to seal a page for)
  *   key_failed   this browser could not set up its reading key
  */
 export type ConversationState = 'off' | 'not_paired' | 'loading' | 'ready' | 'empty' | 'no_answer' | 'unconfirmed' | 'key_failed';
@@ -107,7 +113,7 @@ export function useConversation(input: ConversationInput): ConversationHook {
    * anything held arrives or the time is up. Calls `done(true)` on arrival, `done(false)` on time out.
    */
   const ask = useCallback(
-    (id: string, before: number | null, done: (arrived: boolean, unreadable: number) => void) => {
+    (id: string, before: number | null, done: (arrived: boolean, unreadable: number, declined: boolean) => void) => {
       stopPoll.current?.();
       lastAsk.current = Date.now();
       /** This request as the server recorded it; nothing counts as its answer before then. */
@@ -116,6 +122,9 @@ export function useConversation(input: ConversationInput): ConversationHook {
       let reading = false;
       let ticks = 0;
       let unreadable = 0;
+      let declined = false;
+      /** Reads in a row that found the request gone and no page for it. */
+      let gone = 0;
       let timer: ReturnType<typeof setInterval> | null = null;
       const halt = () => {
         if (timer !== null) clearInterval(timer);
@@ -127,7 +136,7 @@ export function useConversation(input: ConversationInput): ConversationHook {
         halt();
         off();
         document.removeEventListener('visibilitychange', onVisibility);
-        done(arrived, unreadable);
+        done(arrived, unreadable, declined);
       };
       const look = async () => {
         if (ended || reading) return;
@@ -145,6 +154,15 @@ export function useConversation(input: ConversationInput): ConversationHook {
           const at = asked;
           // A page the cloud already held is shown, but is not the answer: keep looking.
           if (at && r.pages.some((p) => answersAsk(p, at))) end(true);
+          else if (at) {
+            // No longer waiting and nothing came: the PC said none is coming. Twice, since a page
+            // stored while the answer was being put together would look the same once.
+            gone = r.pending ? 0 : gone + 1;
+            if (gone >= 2) {
+              declined = true;
+              end(false);
+            }
+          }
         } catch {
           // A passing failure: the next tick tries again.
         } finally {
@@ -193,14 +211,14 @@ export function useConversation(input: ConversationInput): ConversationHook {
   const load = useCallback(
     (id: string, done?: (arrived: boolean) => void) => {
       newestOut.current = true;
-      ask(id, null, (arrived, unreadable) => {
+      ask(id, null, (arrived, unreadable, declined) => {
         newestOut.current = false;
         setAskedAt(null);
         setRefreshing(false);
         setLoadingEarlier(false);
         const held = pagesRef.current.length > 0;
         setBehind(!arrived && held);
-        setState(arrived || held ? 'ready' : unreadable > 0 || refusedRef.current ? 'unconfirmed' : 'no_answer');
+        setState(arrived || held ? 'ready' : declined || unreadable > 0 || refusedRef.current ? 'unconfirmed' : 'no_answer');
         done?.(arrived);
       });
     },
@@ -248,6 +266,24 @@ export function useConversation(input: ConversationInput): ConversationHook {
       stopPoll.current = null;
     };
   }, [sessionId, known, paired, canSign, attempt, load]);
+
+  // A hard ceiling on every spinner: said plainly, with a way to try again.
+  const waiting = state === 'loading' || refreshing;
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => {
+      stopPoll.current?.();
+      stopPoll.current = null;
+      newestOut.current = false;
+      const held = pagesRef.current.length > 0;
+      setAskedAt(null);
+      setRefreshing(false);
+      setLoadingEarlier(false);
+      setBehind(held);
+      setState(held ? 'ready' : 'no_answer');
+    }, SPINNER_CEILING_MS);
+    return () => clearTimeout(t);
+  }, [waiting, sessionId, attempt]);
 
   // The session moved on (new status or update time): ask again for newer turns, at most every 10 seconds.
   const seen = useRef<string | null>(null);
