@@ -172,6 +172,21 @@ describe('adding files from a device', { timeout: 60_000 }, () => {
     expect(fs.readFileSync(path.join(inbox(s), dir, 'list.csv'), 'utf8')).toBe('a,b\n1,2\n');
   });
 
+  it('takes a send while an earlier delivery is between its listener and the next look', async () => {
+    const s = await scene(false);
+    // A listener that is registered but never takes its delivery, so the delivery stays in flight.
+    const reg = path.join(s.h.home, 'listeners', `${ID}.json`);
+    fs.mkdirSync(path.dirname(reg), { recursive: true });
+    fs.writeFileSync(reg, JSON.stringify({ pid: process.pid, slot: 'a'.repeat(32), at: 0 }));
+    const first = await send(s, [{ name: 'one.txt', bytes: text('1') }]);
+    expect(await answer(s, first)).toMatchObject({ result: 'added' });
+    await waitFor(() => fs.existsSync(path.join(s.h.home, 'inbox', ID, `${'a'.repeat(32)}.txt`)));
+    // A listener removes its registration as it takes a delivery and exits.
+    fs.rmSync(reg);
+    const second = await send(s, [{ name: 'two.txt', bytes: text('2') }]);
+    expect(await answer(s, second)).toEqual({ result: 'added', held: true });
+  });
+
   it('writes nothing for any attack, and says why', async () => {
     const s = await scene();
     const stranger = await new FakePhone('Stranger').init();

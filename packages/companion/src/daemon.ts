@@ -1764,6 +1764,8 @@ export class Daemon {
     if (s.status === 'DONE') return false;
     if (this.heldStopWait(s)) return true;
     if (s.adapter !== 'claude-code') return false;
+    // A delivery in flight: its listener may have taken it and gone before we have looked again.
+    if (this.delivering.has(s.key)) return true;
     return !!this.registrationOf(s) || s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION';
   }
 
@@ -1781,7 +1783,7 @@ export class Daemon {
     s.drop_notes = [...(s.drop_notes ?? []), message].slice(-10);
     this.listenActivityAt = this.clock();
     this.markDirty();
-    return s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION';
+    return this.delivering.has(s.key) || s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION';
   }
 
   private forgetDropNotes(s: SessionRecord, n: number): void {

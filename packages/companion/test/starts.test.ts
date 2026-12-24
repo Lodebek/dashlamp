@@ -388,9 +388,12 @@ describe('a device asking for the code of this PC on its screen', () => {
     expect(shown[0]![0]).toBe(t.h.phone.name);
     expect(shown[0]![1]).toMatch(/^[0-9a-f]{4}(-[0-9a-f]{4}){4}$/i);
     // One line for the window that opened and one for each refusal: the device's id, never its name.
+    // An unproven refusal is deliberately not remembered, so a request the server hands out again before
+    // the answer reaches it is refused and logged again: repeats of that line are not counted.
     const log = fs.readFileSync(path.join(t.h.home, 'companion.log'), 'utf8');
     const lines = log.split('\n').filter((l) => l.includes('code_window_')).map((l) => JSON.parse(l) as { event: string; device_id: string; reason?: string });
-    expect(lines.map((l) => [l.event, l.reason ?? null])).toEqual([
+    const once = lines.filter((l, i) => l.reason !== 'bad_signature' || lines.findIndex((x) => x.reason === l.reason) === i);
+    expect(once.map((l) => [l.event, l.reason ?? null])).toEqual([
       ['code_window_shown', null],
       ['code_window_refused', 'too_soon'],
       ['code_window_refused', 'bad_signature'],

@@ -42,7 +42,7 @@ function write(root: string, rel: string, data: Buffer | string = PNG): string {
 const linkFolder = (target: string, at: string) => fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
 
 const names = async (folder: string, since = Date.now() - 60_000, written: string[] = []) =>
-  (await findMadeFiles({ folder, sinceMs: since, written })).files.map((f) => path.relative(fs.realpathSync(folder), f.path).replace(/\\/g, '/')).sort();
+  (await findMadeFiles({ folder, sinceMs: since, written })).files.map((f) => path.relative(fs.realpathSync.native(folder), f.path).replace(/\\/g, '/')).sort();
 
 describe('names that are never listed or sent', () => {
   it('refuses settings, key, certificate and credential files, whatever the case', () => {
@@ -172,7 +172,7 @@ describe('finding the files of a turn', () => {
     linkFolder(outside, path.join(root, 'sub'));
     expect(await readForSending(root, entry)).toBeNull();
     // A path outside the folder, however it got into the list.
-    expect(await readForSending(root, { ...entry, path: path.join(fs.realpathSync(outside), 'private.png') })).toBeNull();
+    expect(await readForSending(root, { ...entry, path: path.join(fs.realpathSync.native(outside), 'private.png') })).toBeNull();
   });
 
   it('does not walk the home folder or anything above it; only written files count there', async () => {
@@ -183,6 +183,10 @@ describe('finding the files of a turn', () => {
     expect(r.broad).toBe(true);
     expect(r.files.map((f) => f.name)).toEqual(['mine.png']);
     expect((await findMadeFiles({ folder: path.join(home, 'proj'), sinceMs: 0, home })).broad).toBe(false);
+    // Home named by a link to it is still home.
+    const alias = path.join(tempDir(), 'alias');
+    linkFolder(home, alias);
+    expect((await findMadeFiles({ folder: home, sinceMs: 0, home: alias })).broad).toBe(true);
   });
 
   it('reads the Write and Edit paths of this turn from the transcript', async () => {

@@ -90,7 +90,14 @@ export async function allowedPath(root: string, file: string): Promise<string | 
  */
 export function isBroadFolder(root: string, home: string = os.homedir()): boolean {
   if (path.dirname(root) === root) return true;
-  const rel = path.relative(root, home);
+  // `root` is a real path, so home must be too: a home reached by a link or a short name is still home.
+  let real = home;
+  try {
+    real = fs.realpathSync.native(home);
+  } catch {
+    /* no such folder: compare the path as given */
+  }
+  const rel = path.relative(root, real);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
