@@ -351,7 +351,8 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
         else if (!st.supported) io.out('Start at sign-in is only built for Windows so far. On this system, add "dashlamp start --detach" to your own login items.');
         else if (st.command === null) io.out('Start at sign-in: off.');
         else io.out(st.current ? 'Start at sign-in: on.' : `Start at sign-in: on, but it points at another copy of DashLamp (${line(st.command, 200)}). Run "dashlamp autostart on" to point it here.`);
-        return st.supported || v === 'status' ? 0 : 1;
+        // Where it is not built, "on" cannot be done and fails; "off" and "status" have nothing to undo.
+        return st.supported || v !== 'on' ? 0 : 1;
       } catch (e) {
         io.err((e as Error).message);
         return 1;
