@@ -28,6 +28,23 @@ describe('folders that may not be offered', () => {
   it.each(['/Users/sam/code/app', '/private/var/folders/ab/T/x', '/srv/app'])('macOS allows %s', (dir) => expect(folderRefusal(dir, mac)).toBeNull());
 });
 
+describe('a home folder reached through a link', () => {
+  // The same fault a short 8.3 name or a symlink would cause: the home as given is not where it really is.
+  it('is still refused at its real path, and so is what contains it', () => {
+    const root = real();
+    const home = path.join(root, 'people', 'sam');
+    fs.mkdirSync(path.join(home, 'project'), { recursive: true });
+    const linked = path.join(root, 'linked-home');
+    fs.symlinkSync(home, linked, 'junction');
+    const rules = { homeDir: linked, env: {} };
+    expect(folderRefusal(home, rules)).toMatch(/your whole home folder/);
+    expect(folderRefusal(path.join(root, 'people'), rules)).toMatch(/contains your whole home folder/);
+    // The spelling it was given by is refused as before, and a project inside it is still allowed.
+    expect(folderRefusal(linked, rules)).toMatch(/your whole home folder/);
+    expect(folderRefusal(path.join(home, 'project'), rules)).toBeNull();
+  });
+});
+
 describe('the list', () => {
   it('adds by real path only, names folders by their own name, and removes', () => {
     const home = tempDir();

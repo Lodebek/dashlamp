@@ -41,11 +41,33 @@ function saveFolders(home: string, folders: OfferedFolder[]): void {
   writeJsonAtomic(statePath(home, 'folders'), { v: 1, folders }, 0o600);
 }
 
-/** Why this folder may not be offered, in plain words, or null when it may. `dir` is absolute. */
+/** Where `p` really is (links, junctions and short 8.3 names followed), or `p` itself when that cannot be told. */
+function realOr(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * Why this folder may not be offered, in plain words, or null when it may. `dir` is absolute, and
+ * what is offered is a real path, so the folders it is compared with must be looked at as real
+ * paths too: a home reached by a link or a short name is still home. Both spellings are checked,
+ * so looking at the real one can only add a refusal.
+ */
 export function folderRefusal(dir: string, rules: FolderRules = {}): string | null {
-  const platform = rules.platform ?? process.platform;
   const env = rules.env ?? process.env;
   const homeDir = rules.homeDir ?? os.homedir();
+  const why = refusalFor(dir, rules, env, homeDir);
+  if (why) return why;
+  const realEnv: NodeJS.ProcessEnv = { ...env };
+  for (const k of ['DASHLAMP_HOME', 'CLAUDE_CONFIG_DIR']) if (env[k]) realEnv[k] = realOr(env[k]!);
+  return refusalFor(dir, rules, realEnv, realOr(homeDir));
+}
+
+function refusalFor(dir: string, rules: FolderRules, env: NodeJS.ProcessEnv, homeDir: string): string | null {
+  const platform = rules.platform ?? process.platform;
   const p = platform === 'win32' ? path.win32 : path.posix;
   const fold = (s: string): string => {
     const n = p.resolve(s);

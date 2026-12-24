@@ -3,6 +3,9 @@ name: Tests
 # Builds everything, type-checks it and runs every unit suite on Linux and on Windows.
 # Most both-ends tests (packages/e2e) are not run here: they drive a real coding agent and make
 # model calls. The public demonstration's test needs only a browser, so it runs on Linux.
+#
+# "Clean install" is its own job: on a brand-new machine it packs the npm package, sets it up with
+# the one command against a local API, runs doctor, removes it again and looks for leftovers.
 
 on:
   push:
@@ -45,3 +48,29 @@ jobs:
         env:
           DASHLAMP_E2E: '1'
         run: npm run e2e -w @dashlamp/e2e -- test/demo.test.ts
+
+  clean-install:
+    name: Clean install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install what is needed to build the package
+        run: npm ci
+      - name: Build the program and the local API
+        run: |
+          npm run build -w @dashlamp/core
+          npm run build -w @dashlamp/server
+          npm run build -w @dashlamp/companion
+      - name: Pack, set up with one command, check, remove
+        env:
+          DASHLAMP_E2E: '1'
+        run: npm run e2e -w @dashlamp/e2e -- test/clean-install.test.ts
