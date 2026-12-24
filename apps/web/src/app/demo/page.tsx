@@ -6,8 +6,8 @@ import { CONTROLS } from '@/components/demo/strings';
 export const dynamic = 'force-static';
 
 export const metadata: Metadata = {
-  title: 'Try it',
-  description: 'One conversation, started on a phone and finished at a desk. A one-minute demo with made-up work, no sign-up.',
+  title: '60-second demo',
+  description: 'Control an AI session across your phone, laptop, and desktop as one live thread. No sign-up required.',
 };
 
 export default function DemoPage() {

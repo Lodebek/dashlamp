@@ -6,11 +6,11 @@
   <img src="docs/images/hero.png" width="100%" alt="The DashLamp demo on a phone and a desktop: one session, Quarterly review deck, with a PDF the agent made shown as a preview card">
 </p>
 
-**Leave your desk. Keep the work moving.**
+**Control your agentic IDEs from anywhere.**
 
-DashLamp connects the AI coding sessions running on your computers into one live workspace across your phone, laptop, and desktop. Start a session from anywhere, get notified when an agent needs you, inspect the files it built, drop in new ones, and approve actions that your computer cryptographically verifies before the agent sees them.
+Phone AI apps don't have your repos, your files, or your IDE. DashLamp turns your phone, laptop, or any browser into a live terminal to the AI agents running on your own computers—full conversation history, file previews, file drops, remote session start/end, and cryptographic verification on your machine before an agent ever sees a command.
 
-**[Try the 60-second demo](https://preview-di73--lodebek-desk.amplify.app/demo)** · no sign-up
+**Supported agentic IDEs:** Visual Studio Code (Claude Code) and Google Antigravity, plus CLI sessions and browser chat status via the Chrome/Edge extension. Adapter infrastructure for additional IDEs (Cursor, Codex, Copilot) is in place in the codebase but not yet tested.
 
 <div align="center">
 <table>
@@ -88,9 +88,9 @@ Early software, not released.
 | Standing listener (sessions stay answerable from the phone for days, survive PC-program restarts; the phone can message an idle session) | Working, in verification: built and deployed, not yet verified by the owner in the VS Code panel |
 | Toolbar light for Chrome and Edge | In progress: built, not yet in the stores |
 | `dashlamp` package on npm | In progress: it can be built, not yet published |
-| Antigravity hook (reply after stop only) | In progress: not yet run in Antigravity itself |
+| Antigravity hook (reply after stop only) | Supported (hook adapter built and tested; final live IDE bug fixes in progress) |
 | Unlock on open, extra prompt for risky approvals | In verification: built and deployed, not yet tried on a real fingerprint reader |
-| Public demo copy for visitors | Working: [live](https://preview-di73--lodebek-desk.amplify.app/demo), no sign-in |
+| Public demo copy for visitors | Working: live, no sign-in |
 
 ## Optional: Amberlight
 

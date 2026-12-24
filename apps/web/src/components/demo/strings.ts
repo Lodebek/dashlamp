@@ -9,23 +9,23 @@ export type Device = 'phone' | 'laptop' | 'desktop';
 export const DEVICE_OF: Record<Step, Device> = { 1: 'phone', 2: 'phone', 3: 'laptop', 4: 'desktop', 5: 'laptop' };
 
 export const INSTRUCTIONS: Record<Step, string> = {
-  1: 'You need a deck for tomorrow. Tap New session.',
-  2: 'Done already. Too small to judge on a phone.',
-  3: 'Pick it up on the laptop. Give it the real numbers.',
-  4: 'Big screen. Give it a proper look.',
-  5: 'You moved three times. The conversation never noticed.',
+  1: "Deck's due tomorrow. Start it from the couch.",
+  2: 'First draft is ready. Too small to proof on a phone.',
+  3: 'Open the same thread on your laptop. Drop in the real numbers.',
+  4: 'At the big screen. Review the slides and call the final change.',
+  5: 'Three screens. Zero restarts. Send the finished deck.',
 };
 
 export const CONTROLS = {
-  marker: 'This is a demo with made-up work. Nothing here touches a real computer.',
+  marker: 'Interactive demo with sample work. Nothing here touches a real computer.',
   /** Shown on a real phone, where the demo fills the screen. */
   holding: { phone: 'Pretend this is your phone.', laptop: 'Pretend this is your laptop.', desktop: 'Pretend this is your desktop.' } satisfies Record<Device, string>,
   frame: { phone: 'Phone', laptop: 'Laptop', desktop: 'Desktop' } satisfies Record<Device, string>,
   skip: 'Skip',
   back: 'Back',
-  setUp: 'Set it up for yourself',
-  code: 'See the code',
-  proof: 'Could someone else answer for you? Try it.',
+  setUp: 'Set up your own copy',
+  code: 'Read the source code',
+  proof: 'Can our servers fake an approval? Try to break it.',
   loading: 'Loading the demo',
   noScript: 'This demo needs JavaScript. It follows one conversation about a slide deck: started on a phone, continued on a laptop, checked on a big screen.',
 };
@@ -45,7 +45,7 @@ export const SESSION = {
   computer: 'Desktop',
   otherComputer: 'Laptop',
   /** What it is doing, while it works. */
-  building: 'Putting the slides together',
+  building: 'Building the slides',
   updating: 'Reading the three spreadsheets',
   recoloring: 'Applying the company colors',
 };

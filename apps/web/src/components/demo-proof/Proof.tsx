@@ -43,7 +43,10 @@ export function Proof() {
       <Link href="/" prefetch={false} className="rounded-xl p-1" aria-label={`${BRAND.name}, home`}>
         <Logo />
       </Link>
-      <h1 className="text-2xl font-bold tracking-tight text-balance text-ink">Could someone else answer for you?</h1>
+      <h1 className="text-2xl font-bold tracking-tight text-balance text-ink">Can a hacked server fake your &ldquo;Allow&rdquo;?</h1>
+      <p className="text-sm text-pretty text-ink-2">
+        Assume our servers were breached right now. Try sending a fake approval to your computer.
+      </p>
 
       <section aria-label="The computer" className="w-full rounded-2xl border border-line bg-surface p-4 shadow-card">
         <p className="flex items-center justify-center gap-2 text-sm font-medium text-ink-2">
@@ -60,11 +63,11 @@ export function Proof() {
         >
           {stage === 'refused' ? (
             <>
-              <Icon name="xCircle" size={22} className="shrink-0" /> Refused. This did not come from one of your devices.
+              <Icon name="xCircle" size={22} className="shrink-0" /> Blocked. Signature didn&apos;t come from a device you trust.
             </>
           ) : stage === 'accepted' ? (
             <>
-              <Icon name="checkCircle" size={22} className="shrink-0" /> Accepted.
+              <Icon name="checkCircle" size={22} className="shrink-0" /> Verified and accepted.
             </>
           ) : (
             'Waiting for an answer'
@@ -74,15 +77,15 @@ export function Proof() {
 
       {stage === 'start' ? (
         <Button size="lg" variant="primary" fullWidth onClick={() => setStage('broken')}>
-          Pretend you broke into our servers.
+          Simulate a server breach
         </Button>
       ) : stage === 'broken' ? (
         <Button size="lg" variant="danger" fullWidth onClick={() => void send('stranger')}>
-          Send a fake Allow
+          Send a forged &ldquo;Allow&rdquo;
         </Button>
       ) : stage === 'refused' ? (
         <Button size="lg" variant="primary" fullWidth icon="phone" onClick={() => void send('you')}>
-          Now answer from your own phone
+          Now approve from your own phone
         </Button>
       ) : (
         <Button size="lg" fullWidth icon="refresh" onClick={() => setStage('start')}>
@@ -96,8 +99,8 @@ export function Proof() {
       ) : null}
 
       <p className="text-ink">
-        Every answer is signed by the device in your hand and checked by the computer running the work. Our servers only pass it along, so even we
-        cannot answer for you.
+        Your computer checks every signature locally before your agent ever sees a word. Our servers only pass sealed envelopes—even we can&apos;t
+        answer for you.
       </p>
       <p className="text-xs text-ink-2">The computer is pretend. The check runs in this page, with the code DashLamp really uses.</p>
       <p className="flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm">

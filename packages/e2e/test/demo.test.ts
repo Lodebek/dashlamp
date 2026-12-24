@@ -30,13 +30,13 @@ const OTHERS =
   /\b(claude|anthropic|chatgpt|openai|gpt|gemini|google|antigravity|cursor ai|copilot|codex|github|visual studio|vs code|microsoft|windows|apple|iphone|ipad|ios|macos|android|chrome|safari|firefox|stripe|slack)\b/i;
 
 const LINES = [
-  'You need a deck for tomorrow. Tap New session.',
-  'Done already. Too small to judge on a phone.',
-  'Pick it up on the laptop. Give it the real numbers.',
-  'Big screen. Give it a proper look.',
-  'You moved three times. The conversation never noticed.',
+  "Deck's due tomorrow. Start it from the couch.",
+  'First draft is ready. Too small to proof on a phone.',
+  'Open the same thread on your laptop. Drop in the real numbers.',
+  'At the big screen. Review the slides and call the final change.',
+  'Three screens. Zero restarts. Send the finished deck.',
 ] as const;
-const MARKER = 'This is a demo with made-up work. Nothing here touches a real computer.';
+const MARKER = 'Interactive demo with sample work. Nothing here touches a real computer.';
 
 let web: ChildProcess;
 let browser: Browser;
@@ -193,9 +193,9 @@ async function walk(page: Page): Promise<void> {
 
   await line(4);
   expect(await device()).toBe('laptop');
-  await page.locator('[data-demo-ring]').getByRole('link', { name: 'Set it up for yourself' }).waitFor();
-  expect(await page.getByRole('link', { name: 'See the code' }).getAttribute('href')).toBe(REPO);
-  expect(await page.getByRole('link', { name: 'Set it up for yourself' }).getAttribute('href')).toBe('/app/setup');
+  await page.locator('[data-demo-ring]').getByRole('link', { name: 'Set up your own copy' }).waitFor();
+  expect(await page.getByRole('link', { name: 'Read the source code' }).getAttribute('href')).toBe(REPO);
+  expect(await page.getByRole('link', { name: 'Set up your own copy' }).getAttribute('href')).toBe('/app/setup');
   await screen(page).locator('[data-made-card] canvas[data-drawn]').last().waitFor();
   await shot(page, '5-end');
 }
@@ -217,55 +217,49 @@ describe.skipIf(!ON)('the public pages of the built app', () => {
     else web?.kill('SIGKILL');
   });
 
-  it('the landing page has exactly the agreed words, without running any script', async () => {
+  it('the landing page has the locked copy and structure, without running any script', async () => {
     const res = await fetch(`${WEB}/`);
     const html = await res.text();
     expect(res.status).toBe(200);
     expect(html.match(/<h1\b/g)).toHaveLength(1);
     expect(html).toContain('href="/demo"');
+    expect(html).toContain('href="/demo/proof"');
     expect(html).toContain(`href="${REPO}"`);
     expect(html).toContain('href="/privacy"');
+    expect(html).toContain('href="https://github.com/Lodebek/Amberlight"');
     expect(html).not.toMatch(/name="robots" content="noindex/);
     const text = words(html);
     for (const said of [
-      'Approve anywhere.',
-      'Your AI agents stop and wait for you. DashLamp lets them reach you wherever you are.',
-      'Try it',
-      '1 minute, no sign-up',
+      'YOUR AGENTIC IDES · PHONE, LAPTOP, DESKTOP',
+      'Control your agentic IDEs from anywhere.',
+      "Phone AI apps don't have your repos, your files, or your IDE.",
+      'Try the 60-second demo',
       'Sign in',
-      'It tells you.',
-      'Your phone buzzes when an agent has a question or has finished.',
-      'You see what it did.',
-      'Read the conversation and open what it made, on whatever screen you have.',
-      'You answer, it keeps going.',
-      'Type, talk or tap Allow. The work carries on at your desk as if you were sitting there.',
-      'Start on your phone. Check it on your laptop. Finish at your desk. It is one conversation the whole way.',
-      'Works with the AI coding tools already on your computer · Setup takes about two minutes · Open source · Built on AWS Amplify for the Amplify Your Ideas Competition',
-      'Never let your location stop your momentum.',
+      'Your desktop runs the agents.',
+      'Every screen controls them.',
+      'The cloud relays. Your computer decides.',
+      'An idle agent looks just like a busy one.',
+      'Without DashLamp',
+      'With DashLamp',
+      'Every device plays to its strength.',
+      'At your desk: Amberlight. Everywhere else: DashLamp.',
+      'Built for the agentic IDEs on your machine.',
+      'Visual Studio Code (Claude Code) and Google Antigravity',
+      'The cloud relays the message. It can never fake one.',
+      'Try to fake an approval',
+      'Why not just use the Claude or ChatGPT app on my phone?',
+      'Stop commuting back to your desk.',
+      'Never let your location stop your forward momentum.',
     ])
       expect(text).toContain(said);
-    for (const gone of [
-      'you do not have to be sitting at it',
-      'Pick a folder you offered',
-      'A trusted device',
-      'No device is the main one',
-      'one small program',
-      'How it stays safe',
-      'sign it',
-      'signed',
-      'trust',
-    ])
-      expect(text).not.toContain(gone);
-    const meta = [...html.matchAll(/content="([^"]*)"/g)].map((m) => m[1]).join(' ');
-    for (const said of [text, meta]) expect(said).not.toMatch(OTHERS);
   });
 
   it('shows the code to scan on a wide screen', async () => {
     for (const [name, viewport] of [['phone', PHONE], ['laptop', LAPTOP]] as const) {
       const s = await open(viewport, '/');
       try {
-        if (name === 'laptop') await s.page.getByText('Try it on your phone').waitFor();
-        await s.page.getByRole('link', { name: 'Try it' }).waitFor();
+        if (name === 'laptop') await s.page.getByText('Try the demo on your phone').waitFor();
+        await s.page.getByRole('link', { name: 'Try the 60-second demo' }).first().waitFor();
         expect(await s.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
         await shot(s.page, '0-landing');
       } finally {
@@ -357,16 +351,16 @@ describe.skipIf(!ON)('the public pages of the built app', () => {
       const { page } = s;
       try {
         await shot(page, '6a-proof');
-        await page.getByRole('button', { name: 'Pretend you broke into our servers.' }).click();
-        await page.getByRole('button', { name: 'Send a fake Allow' }).click();
-        await page.getByText('Refused. This did not come from one of your devices.').waitFor();
+        await page.getByRole('button', { name: 'Simulate a server breach' }).click();
+        await page.getByRole('button', { name: 'Send a forged “Allow”' }).click();
+        await page.getByText("Blocked. Signature didn't come from a device you trust.").waitFor();
         await shot(page, '6b-proof-refused');
-        await page.getByRole('button', { name: 'Now answer from your own phone' }).click();
-        await page.getByText('Accepted.', { exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Now approve from your own phone' }).click();
+        await page.getByText('Verified and accepted.', { exact: true }).waitFor();
         await shot(page, '6c-proof-accepted');
         const text = await page.locator('body').innerText();
         expect(text).toContain(
-          'Every answer is signed by the device in your hand and checked by the computer running the work. Our servers only pass it along, so even we cannot answer for you.',
+          "Your computer checks every signature locally before your agent ever sees a word. Our servers only pass sealed envelopes—even we can't answer for you.",
         );
         expect(text).not.toMatch(OTHERS);
         expect(await page.getByRole('link', { name: 'How it works, in detail' }).getAttribute('href')).toBe(`${REPO}/blob/main/docs/ARCHITECTURE.md`);

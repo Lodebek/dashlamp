@@ -193,9 +193,9 @@ describe.skipIf(!ON)('a session started from a phone', () => {
     expect(await s.page.locator('[data-qr-address]').innerText()).toBe(`${WEB}/demo`);
     await shot(s.page, 'front-page-desktop-v2');
     // The two buttons sit side by side, with the code's card to their right.
-    const watch = (await s.page.getByRole('link', { name: 'Try it' }).boundingBox())!;
-    const signIn = (await s.page.getByRole('link', { name: 'Sign in' }).boundingBox())!;
-    const card = (await s.page.getByText('Try it on your phone').boundingBox())!;
+    const watch = (await s.page.getByRole('link', { name: 'Try the 60-second demo' }).first().boundingBox())!;
+    const signIn = (await s.page.getByRole('link', { name: 'Sign in' }).last().boundingBox())!;
+    const card = (await s.page.getByText('Try the demo on your phone').boundingBox())!;
     expect(Math.abs(watch.y - signIn.y)).toBeLessThan(4);
     expect(card.x).toBeGreaterThan(signIn.x + signIn.width);
     // The source code stays one click away.

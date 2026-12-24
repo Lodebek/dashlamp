@@ -12,8 +12,9 @@ export const BRAND = {
   setupCommand: `npx ${PRODUCT.slug} setup`,
   /** Key used for this app's own browser storage (theme choice, drafts). */
   storagePrefix: PRODUCT.slug,
-  tagline: 'Approve anywhere, from your phone or any of your devices.',
-  description: 'Your AI agents stop and wait for you. DashLamp lets them reach you wherever you are.',
+  tagline: 'Control your agentic IDEs from anywhere.',
+  description:
+    'Turn your phone, laptop, or any browser into a live terminal to the AI agents running in Visual Studio Code and Antigravity on your own computers.',
   maker: { name: 'Lodebek', url: 'https://lodebek.com' },
   /** Public repository. Set when it exists; links to it are hidden while this is null. */
   repoUrl: 'https://github.com/Lodebek/dashlamp' as string | null,
