@@ -4,6 +4,10 @@
  * Change a shape here first, then the code on both sides.
  */
 
+import type { SignedStart, StartAck } from './start.js';
+import type { AskAck, SignedAsk } from './ask.js';
+import type { LockNotice } from './unlock.js';
+
 /** The product's name. Everything user-visible reads from here. */
 export const PRODUCT = {
   name: 'DashLamp',
@@ -46,6 +50,8 @@ export interface PhoneDevicePublic {
    * recorded when it trusted the device, never against `public_key_jwk` as freshly received.
    */
   reading_key?: ReadingKeyPublic;
+  /** What the device signed about its fingerprint or face lock, on or off (unlock.ts). The PC checks it itself. */
+  lock?: LockNotice;
 }
 
 /** A device's reading key and the statement signature that binds it to the device's signing key. */
@@ -66,6 +72,8 @@ export interface ConversationRequest {
   /** Send the page that ends just before this turn index; null means the newest page. */
   before: number | null;
   requested_at: UnixSeconds;
+  /** This request's number, which only goes up. The PC sends it back as `answers`. */
+  seq?: number;
 }
 
 /**
@@ -78,6 +86,10 @@ export interface ConversationUpload {
   first: number;
   total: number;
   sealed: import('./seal.js').Sealed;
+  /** The PC's signature over pcSignedText (core pckeys.ts). Absent from an older PC program. */
+  signature?: string;
+  /** The `seq` of the request this page answers. Absent from an older PC program. */
+  answers?: number;
 }
 
 /** How long a request waits for the PC before it is dropped, and how long a sealed page is kept. */
@@ -161,7 +173,11 @@ export type ReplyRejection =
   | 'action_not_allowed_for_wait'
   /** permission_allow for a wait whose text was cut or partly hidden before upload (`incomplete`). */
   | 'incomplete_request'
-  | 'payload_invalid';
+  | 'payload_invalid'
+  /** This device has the lock on and the reply carries no proof of an unlock within 12 hours (unlock.ts). */
+  | 'not_unlocked'
+  /** A high-risk allow without the extra fingerprint or face answer for that exact reply. */
+  | 'not_confirmed';
 
 export type VerifyResult =
   | { ok: true; envelope: ReplyEnvelope }
@@ -196,6 +212,14 @@ export const CAPS = {
   projectName: 80,
 } as const;
 
+/**
+ * Why a session cannot be answered from a device, as its PC knows it. `not_connected`: listed
+ * through Amberlight only, DashLamp's hooks never reported for it. `not_listening`: hooks did
+ * report once, but the PC has since forgotten the session. `at_pc`: its dialog or stop is at the PC.
+ */
+export const NO_REPLY_REASONS = ['not_connected', 'ended', 'idle', 'working', 'at_pc', 'needs_update', 'not_listening', 'no_trusted_device', 'chat_tab'] as const;
+export type NoReply = (typeof NO_REPLY_REASONS)[number];
+
 export interface SessionSnapshot {
   session_id: Uuid;
   adapter: AdapterId;
@@ -221,6 +245,10 @@ export interface SessionSnapshot {
   failed?: boolean;
   ran_seconds?: number;
   ready?: boolean;
+  /** Started from a device and still running: that PC can end it when a device asks. */
+  can_end?: boolean;
+  /** Set while it cannot be answered from a device. Absent from an older PC program. */
+  no_reply?: NoReply;
 }
 
 export interface QuestionOption {
@@ -247,6 +275,8 @@ export interface WaitSnapshot {
     tool?: string;
     summary?: string;
     questions?: QuestionSpec[];
+    /** permission only: why the PC marked this tool call high-risk (risk.ts). */
+    risk?: string;
   };
   /** Names of scrubber rules that fired, so the phone can say "2 secrets were hidden". */
   redactions: string[];
@@ -344,9 +374,19 @@ export interface PcSyncRequest {
   acks: ReplyAck[];
   /** The PC already has events up to and including this one. */
   have_event_seq: number;
+  /** What became of starts the server handed this PC (start.ts). Sent only when there are some. */
+  start_acks?: StartAck[];
+  /** What became of requests to end a session or show the code (ask.ts). Sent only when there are some. */
+  ask_acks?: AskAck[];
 }
 
 export interface PcSyncResponse {
+  /** Files a device added, waiting for this PC to collect (core drop.ts). */
+  drop_requests?: import('./drop.js').DropRequest[];
+  /** Signed starts from the person's devices waiting for this PC (start.ts). Present only when there are some. */
+  start_requests?: SignedStart[];
+  /** Signed requests to end a session or show the code (ask.ts). */
+  ask_requests?: SignedAsk[];
   server_time: UnixSeconds;
   pc_device_id: Uuid;
   replies: SignedReply[];
@@ -367,6 +407,8 @@ export interface PcSyncResponse {
   looking_for_seconds?: number;
   /** Conversations a device is waiting to read, for sessions this PC owns. Absent on older servers. */
   conversation_requests?: ConversationRequest[];
+  /** Files a device is waiting to open (made.ts). Absent on older servers. */
+  file_requests?: import('./made.js').FileRequest[];
   /** Read / unread requests from a phone, for sessions this PC owns. Absent on older servers. See ReadMark. */
   read_marks?: ReadMark[];
 }

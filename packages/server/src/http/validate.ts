@@ -99,6 +99,14 @@ export function reqUuid(o: Obj, key: string): string {
 }
 
 /** Path parameter that must be an id. A malformed id is reported as "not found", like a missing one. */
+/** A PC's signature over what it uploaded: optional, and only its shape is checked here. */
+export function optSignature(o: Record<string, unknown>): string | null {
+  const v = o['signature'];
+  if (v === undefined) return null;
+  if (typeof v !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(v)) throw badRequest('invalid_field', 'Field "signature" is not a signature.');
+  return v;
+}
+
 export function pathUuid(value: string | undefined): string | null {
   return isUuid(value) ? value : null;
 }

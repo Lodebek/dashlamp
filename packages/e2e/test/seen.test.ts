@@ -65,7 +65,7 @@ describe.skipIf(!ON)('sessions seen through Amberlight, both ends real', () => {
       JSON.stringify({ session: 'browser-4242-77', project: 'Claude', projectDir: '', entry: 'browser', pid: process.pid, state: 'working', detail: '', task: 'SEEN-TAB trip planning', since: now, ts: now, tab: 77, win: 1, browser: 'chrome', tabTitle: 'SEEN-TAB trip planning - Claude', seen: false, why: 'stop button' }),
     );
 
-    // Both show up in the Queue: the one that wants an answer under "Needs you", marked as answered at the desk (it cannot be answered from here), the busy tab under "Working".
+    // Both show up in the Queue: the one that wants an answer under "Needs you", marked "Not connected" (it cannot be answered from here), the busy tab under "Working".
     await s.page.goto(`${WEB}/app`);
     try {
       await until(async () => (await group(/Needs you/)).includes('SEEN-B1'), 'the seen session to be listed under Needs you', 45_000);
@@ -73,7 +73,7 @@ describe.skipIf(!ON)('sessions seen through Amberlight, both ends real', () => {
       throw new Error(`${(err as Error).message}\nSTATUS:\n${s.cli('status')}\nPAGE:\n${(await text(s.page)).slice(0, 700)}\nLOGS:\n${s.logs.filter((l) => /companion|rror|invalid|400|422/.test(l)).slice(-12).join('')}`);
     }
     await until(async () => (await group(/Working/)).includes('SEEN-TAB'), 'the browser chat to be listed under Working', 45_000);
-    expect(await group(/Needs you/)).toContain('Answer at your desk');
+    expect(await group(/Needs you/)).toContain('Not connected');
     expect(await group(/Needs you/)).not.toContain('SEEN-TAB');
     expect(await group(/Working/)).toContain('Browser chat');
     expect(await text(s.page)).not.toContain('Waiting at your desk');
@@ -81,7 +81,7 @@ describe.skipIf(!ON)('sessions seen through Amberlight, both ends real', () => {
 
     // Opening it: the question, the conversation from the real transcript, and no way to answer from here.
     await openSession(s.page, 'SEEN-B1');
-    await until(async () => /Answer on E2E PC/.test(await text(s.page)), 'the page to say it is answered at the PC', 30_000);
+    await until(async () => /Not connected yet/.test(await text(s.page)), 'the page to say it is not connected', 30_000);
     const conversation = s.page.locator('section[aria-labelledby="conversation-h"]');
     await until(async () => ((await conversation.count()) ? (await conversation.innerText()).includes(WORD) : false), 'the conversation of the seen session to be readable', 60_000);
     expect(await conversation.innerText()).toContain('SEEN-B1. Reply with only the words');

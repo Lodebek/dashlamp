@@ -221,11 +221,11 @@ describe("Bob's MCP token against Alice's objects", () => {
 });
 
 describe('no credentials at all', () => {
-  it('every route except health, the two PC pairing routes and the change counter says 401', async () => {
+  it('every route except health, the keep-alive visit, the two PC pairing routes and the change counter says 401', async () => {
     // The change counter has no sign-in: its address holds a key, and a key this server did not
     // issue is a 404 (test/marks.test.ts covers what a real key can and cannot read).
     expect((await h.call('GET', `/api/v1/mark/${alice.activeDecisionId}`)).status).toBe(404);
-    const open = new Set(['GET /api/health', 'GET /api/health/db', 'POST /api/v1/pair/start', 'POST /api/v1/pair/claim', 'GET /api/v1/mark/:key']);
+    const open = new Set(['GET /api/health', 'GET /api/health/db', 'POST /api/v1/sweep', 'POST /api/v1/pair/start', 'POST /api/v1/pair/claim', 'GET /api/v1/mark/:key']);
     for (const route of h.api.routes) {
       const key = `${route.method} ${route.pattern}`;
       if (open.has(key)) continue;

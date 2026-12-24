@@ -119,8 +119,18 @@ public static class DashLampListener
         catch { return 0; }
     }
 
+    // A run with nobody at it (claude -p and the like): waiting here would stop it from finishing.
+    static bool Unattended()
+    {
+        string attended = Environment.GetEnvironmentVariable("CLAUDE_CODE_SESSION_ATTENDED");
+        if (!string.IsNullOrEmpty(attended)) return attended == "0";
+        string entry = Environment.GetEnvironmentVariable("CLAUDE_CODE_ENTRYPOINT");
+        return entry != null && entry.StartsWith("sdk-", StringComparison.Ordinal);
+    }
+
     static int Run(string[] args)
     {
+        if (Unattended()) return 0;
         if (args.Length < 1 || !Directory.Exists(args[0])) return 0;
         string home = args[0];
         string sid = SessionOf(ReadStdin());

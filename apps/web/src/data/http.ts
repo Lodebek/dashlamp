@@ -9,6 +9,7 @@
  * - Nothing is logged here, least of all request bodies (they can hold replies).
  */
 import { MARK_HEADER, seenMark } from '@/lib/change-signal';
+import { lockSnapshot, setLocked } from '@/lib/lock-state';
 import { giveUpAfter } from '@/lib/read-order';
 import { PAGE_OUT_OF_DATE, PAGE_VERSION, PAGE_VERSION_HEADER } from '@/lib/page-version';
 import { markFreshNeeded, markSignedIn, markSignedOut } from './session';
@@ -97,7 +98,11 @@ const READ_TIMEOUT_MS = 20_000;
  * Calls `${API_BASE}${path}`. `body` is sent as JSON when given (the server requires the JSON
  * content type on every body, even an empty one). Resolves with the parsed success body.
  */
-export async function apiFetch<T>(method: Method, path: string, body?: unknown): Promise<T> {
+export async function apiFetch<T>(method: Method, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  // A locked app asks for nothing but the unlock, and what sign-out needs. The server says the same.
+  if (lockSnapshot().status === 'locked' && !path.startsWith('/me/lock') && !(method === 'DELETE' && path.startsWith('/me/notifications/'))) {
+    throw new ApiError('device_locked', 'DashLamp is locked on this device. Unlock it first.', 423);
+  }
   let res: Response;
   // The last cached change counter this page read, so the server can tell its cache is behind.
   const seen = seenMark();
@@ -111,6 +116,7 @@ export async function apiFetch<T>(method: Method, path: string, body?: unknown):
         [PAGE_VERSION_HEADER]: String(PAGE_VERSION),
         ...(seen === null ? {} : { [MARK_HEADER]: String(seen) }),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...headers,
       },
       body: body === undefined ? undefined : wrapBody(body),
       // Reads give up after a while and are simply asked again. Sends are left to finish: giving
@@ -132,6 +138,7 @@ export async function apiFetch<T>(method: Method, path: string, body?: unknown):
   const errorCode = isRecord(parsed) && typeof parsed.errorCode === 'string' ? parsed.errorCode : null;
   const message = isRecord(parsed) && typeof parsed.message === 'string' ? parsed.message : null;
 
+  if (errorCode === 'device_locked') setLocked();
   if (res.status === 401) {
     markSignedOut();
     throw new ApiError(errorCode ?? 'not_signed_in', message ?? 'Please sign in.', 401);

@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useContext } from 'react';
 import type { QueueItem, PcView } from '@/data/types';
 import { canAnswerHere } from '@/lib/answerable';
 import { ADAPTER_LABEL } from '@/lib/brand';
@@ -11,6 +12,7 @@ import { useNow } from '@/lib/use-now';
 import { IconButton } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/icons';
 import type { SessionMode } from '@/lib/notify-prefs';
+import { LinkPrefetch } from '@/components/ui/link-prefetch';
 import { dotClass, stripeClass } from '@/components/ui/StateChip';
 
 /** The row's left stripe, in the colour of its list. The group heading carries the words. */
@@ -44,16 +46,19 @@ export interface SessionRowProps {
 export function SessionRow({ item, pc, list, onMark, onMore, mode = 'normal' }: SessionRowProps) {
   const { session } = item;
   const now = useNow();
+  const prefetch = useContext(LinkPrefetch);
   const atDesk = list === 'needs' && !canAnswerHere(item, pc);
   const why = now ? whyLine(item, now, list) : null;
   const age = !why && now ? formatAgo(session.updated_at, now) : '';
-  const pcName = pc?.name ?? 'Unknown PC';
+  // A browser chat tab names its browser and its site where a session names its PC and its tool.
+  const pcName = item.browser?.device ?? pc?.name ?? 'Unknown PC';
+  const app = item.browser?.site ?? ADAPTER_LABEL[session.adapter] ?? session.adapter;
   // Most useful first, so a narrow screen cuts the least important part.
   const meta = why
     ? `${why} · ${pcName}`
     : list === 'working'
-      ? `Running · ${pcName} · ${ADAPTER_LABEL[session.adapter] ?? session.adapter}`
-      : `${pcName} · ${ADAPTER_LABEL[session.adapter] ?? session.adapter}${age ? ` · ${age}` : ''}`;
+      ? `Running · ${pcName} · ${app}`
+      : `${pcName} · ${app}${age ? ` · ${age}` : ''}`;
   const action = onMark ? markAction(item) : null;
   const lit = list === 'needs' || list === 'failed' || list === 'new';
   return (
@@ -63,6 +68,7 @@ export function SessionRow({ item, pc, list, onMark, onMore, mode = 'normal' }: 
           <p className="flex min-w-0 items-center gap-1.5">
             <Link
               href={`/app/session/${session.session_id}`}
+              prefetch={prefetch}
               className={cn(
                 'block min-w-0 truncate leading-snug text-ink outline-none after:absolute after:inset-0 after:content-[""] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent',
                 list === 'new' ? 'font-bold' : lit ? 'font-semibold' : 'font-medium',
@@ -75,7 +81,9 @@ export function SessionRow({ item, pc, list, onMark, onMore, mode = 'normal' }: 
           </p>
           <p className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-ink-2">
             <span className="truncate">{meta}</span>
-            {atDesk ? <span className="ml-auto shrink-0 font-medium whitespace-nowrap text-ink">Answer at your desk</span> : null}
+            {session.no_reply === 'not_connected' ? (
+              <span className="ml-auto shrink-0 rounded border border-line px-1 font-medium whitespace-nowrap text-ink">Not connected</span>
+            ) : atDesk ? <span className="ml-auto shrink-0 font-medium whitespace-nowrap text-ink">Answer at your desk</span> : null}
           </p>
         </div>
         {action === 'read' ? (

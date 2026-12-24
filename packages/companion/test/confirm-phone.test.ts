@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { confirmText, type PhoneConfirmAnswer, type PhoneToConfirm } from '../src/confirm.js';
+import { CODE_TITLE, codeText, codeWindowEnv } from '../src/confirm.js';
 import { TrustStore } from '../src/stores.js';
 import { FakePhone } from './helpers/phone.js';
 import { sleep, startHarness, type Harness } from './helpers/harness.js';
@@ -117,5 +118,19 @@ describe('the PC asks about a newly added phone', () => {
     expect(t).toContain('2705  bda7  4ce6  9b43  4f18');
     expect(t).toMatch(/Press Yes only if it shows exactly this code/);
     expect(t).toMatch(/Press No if the code is different, or if you did not just pair a device/);
+  });
+});
+
+describe('the window that shows the code of this computer', () => {
+  it('is told its title, its words naming the device, the code, and ten minutes', () => {
+    expect(CODE_TITLE).toBe("DashLamp: this computer's code");
+    expect(codeText('Pixel 9')).toBe('Compare this with the code on Pixel 9. If they match, press Yes on that device.');
+    expect(codeWindowEnv('Pixel 9', 'aaaa-bbbb')).toEqual({
+      DASHLAMP_CONFIRM_MODE: 'code',
+      DASHLAMP_CONFIRM_TITLE: CODE_TITLE,
+      DASHLAMP_CONFIRM_TEXT: codeText('Pixel 9'),
+      DASHLAMP_CONFIRM_CODE: 'aaaa-bbbb',
+      DASHLAMP_CONFIRM_SECONDS: '600',
+    });
   });
 });

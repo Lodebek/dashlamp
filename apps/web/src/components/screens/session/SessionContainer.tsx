@@ -11,9 +11,11 @@ import { useNotifyPrefs } from '@/lib/use-notify-prefs';
 import { nowSeconds } from '@/lib/time';
 import { counterOn, onChange } from '@/lib/change-signal';
 import { useResource } from '@/lib/use-resource';
+import { getPendingStart } from '@/lib/pending-start';
 import { useAppData } from '@/components/app/AppData';
 import { useToast } from '@/components/ui/Toast';
-import type { Delivery } from './DeliveryCard';
+import type { Delivery } from './SentMessage';
+import { BrowserChatScreen } from './BrowserChatScreen';
 import { SessionScreen } from './SessionScreen';
 
 /** How often a queued reply's state is re-read while this tab is visible (never while hidden). */
@@ -22,6 +24,8 @@ const REPLY_STATUS_POLL_MS = 2000;
 export function SessionContainer({ id }: { id: string }) {
   const detail = useResource(() => getSession(id), { pollMs: 3000, key: id });
   const devices = useResource(getDevices);
+  // Set when this page was reached by starting the session here (New session).
+  const [started] = useState(() => getPendingStart(id));
   const { refresh: refreshQueue, marks, mark } = useAppData();
   const prefs = useNotifyPrefs();
   const toast = useToast();
@@ -177,9 +181,13 @@ export function SessionContainer({ id }: { id: string }) {
         }
       : null;
 
+  if (shown?.browser) return <BrowserChatScreen detail={shown} onMark={onMark} />;
+
   return (
     <SessionScreen
       detail={shown}
+      started={started}
+      sessionKey={id}
       loading={detail.loading || devices.loading}
       error={detail.error}
       thisDevice={devices.data?.this_device ?? null}

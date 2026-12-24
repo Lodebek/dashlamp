@@ -19,6 +19,8 @@ export interface HostEvent {
 export interface ClaudeRun {
   events: HostEvent[];
   cwd: string;
+  /** The program this run started (on Windows the shell around it). */
+  pid: number | undefined;
   all(kind: HostEvent['kind']): HostEvent[];
   find(kind: HostEvent['kind'], n?: number): HostEvent | undefined;
   /** The desk answers: allow, as clicking the dialog would. */
@@ -30,16 +32,18 @@ export interface ClaudeRun {
   exited: boolean;
 }
 
-export function startClaude(cwd: string, companionHome: string, prompt: string, opts: { keepOpen?: boolean } = {}): ClaudeRun {
+export function startClaude(cwd: string, companionHome: string, prompt: string, opts: { keepOpen?: boolean; sessionId?: string } = {}): ClaudeRun {
   const events: HostEvent[] = [];
   const child: ChildProcess = spawn(
     'claude',
-    ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio', '--setting-sources', 'project', '--model', 'haiku'],
-    { cwd, shell: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, DASHLAMP_HOME: companionHome, DASHLAMP_PIPE: '' }, windowsHide: true },
+    ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio', '--setting-sources', 'project', '--model', 'haiku', ...(opts.sessionId ? ['--session-id', opts.sessionId] : [])],
+    { cwd, shell: true, stdio: ['pipe', 'pipe', 'ignore'], // DASHLAMP_CONNECT: this is a long-lived print-mode session; without it the hooks leave it alone.
+    env: { ...process.env, DASHLAMP_HOME: companionHome, DASHLAMP_PIPE: '', DASHLAMP_CONNECT: '1' }, windowsHide: true },
   );
   const run: ClaudeRun = {
     events,
     cwd,
+    pid: child.pid,
     exited: false,
     all: (kind) => events.filter((e) => e.kind === kind),
     find: (kind, n = 0) => events.filter((e) => e.kind === kind)[n],

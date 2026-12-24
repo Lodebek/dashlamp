@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { QuestionSpec } from '@/lib/core';
 import { MAX_REPLY_TEXT_CHARS } from '@/lib/core';
 import { BRAND } from '@/lib/brand';
@@ -123,7 +123,9 @@ export function ConfirmAllowSheet({
   risk,
   pcName,
   busy,
+  note,
 }: {
+  note?: string;
   open: boolean;
   onClose: () => void;
   onAllow: () => void;
@@ -137,7 +139,7 @@ export function ConfirmAllowSheet({
       open={open}
       onClose={onClose}
       title={`Allow this on ${pcName}?`}
-      description={`${risk}. Check it once more.`}
+      description={`${risk}. Check it once more.${note ? ` ${note}` : ''}`}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -296,6 +298,9 @@ function QuestionFieldset({
 const QUICK = ['Continue', 'Yes, go ahead', 'No, stop there', 'Stop and summarise'];
 
 export function Composer({
+  attach,
+  sendBlocked,
+  placeholder,
   value,
   onChange,
   onSend,
@@ -303,6 +308,11 @@ export function Composer({
   disabled,
   mode = 'reply',
 }: {
+  /** The "Add files" button, at the left of the box. */
+  attach?: ReactNode;
+  /** There is nowhere to send to just now; typing stays possible. */
+  sendBlocked?: boolean;
+  placeholder?: string;
   /** 'reply' answers a session that asked; 'message' and 'queue' write to one that did not. */
   mode?: 'reply' | 'message' | 'queue';
   value: string;
@@ -319,7 +329,7 @@ export function Composer({
       className="flex flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (value.trim() && !tooLong) onSend();
+        if (value.trim() && !tooLong && !sendBlocked) onSend();
       }}
     >
       {mode === 'reply' ? (
@@ -348,7 +358,8 @@ export function Composer({
           Replies are signed, not encrypted: they pass through the cloud on the way to your PC. Only send it if you mean to.
         </Banner>
       ) : null}
-      <div className="flex items-start gap-2">
+      <div className="@container flex items-start gap-2" data-composer>
+        {attach}
         <div className="min-w-0 flex-1">
           <TextArea
             ref={ref}
@@ -360,19 +371,19 @@ export function Composer({
             countFrom={Math.floor(MAX_REPLY_TEXT_CHARS * 0.75)}
             rows={1}
             maxRows={5}
-            placeholder={mode === 'reply' ? 'Type a reply' : 'Send a message'}
+            placeholder={placeholder ?? (mode === 'reply' ? 'Type a reply' : 'Send a message')}
             disabled={disabled}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
-                if (value.trim() && !tooLong) onSend();
+                if (value.trim() && !tooLong && !sendBlocked) onSend();
               }
             }}
           />
         </div>
-        {/* The words stay for screen readers and wide screens; a phone shows the arrow. */}
-        <Button type="submit" variant="primary" size="md" icon="send" loading={busy} loadingLabel="Signing" disabled={disabled || !value.trim() || tooLong} className="shrink-0 max-sm:px-3.5">
-          <span className="max-sm:sr-only">Sign and send</span>
+        {/* The words stay for screen readers and wide rows; a phone or the side panel shows the arrow. */}
+        <Button type="submit" variant="primary" size="md" icon="send" loading={busy} loadingLabel="Signing" disabled={disabled || sendBlocked || !value.trim() || tooLong} className="shrink-0 @max-md:px-3.5">
+          <span className="@max-md:sr-only">Sign and send</span>
         </Button>
       </div>
     </form>
@@ -380,38 +391,28 @@ export function Composer({
 }
 
 // ---------------------------------------------------------------------------
-// Trust line and its explanation
+// How replies are protected
 // ---------------------------------------------------------------------------
 
-export function TrustLine({
+/** Opened from the "..." menu. */
+export function ProtectedSheet({
+  open,
+  onClose,
   deviceName,
   pcName,
   fingerprint,
   unconfirmed,
 }: {
+  open: boolean;
+  onClose: () => void;
   deviceName: string;
   pcName: string;
-  fingerprint?: string;
+  fingerprint?: string | undefined;
   /** The PC has neither accepted nor refused a reply from this device yet. */
   unconfirmed?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="-mx-2 flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-left text-xs text-ink-2 hover:bg-surface-2 hover:text-ink lg:min-h-11 lg:gap-2 lg:text-sm"
-      >
-        <Icon name="lock" size={14} className="shrink-0 text-green-strong" />
-        <span>
-          Signed on <span className="font-medium text-ink">{deviceName}</span>, checked on{' '}
-          <span className="font-medium text-ink">{pcName}</span>
-        </span>
-        <Icon name="info" size={14} className="ml-auto shrink-0" />
-        <span className="sr-only">How this works</span>
-      </button>
-      <Sheet open={open} onClose={() => setOpen(false)} title="How your answer is protected">
+    <Sheet open={open} onClose={onClose} title="How replies are protected">
         <ol className="flex flex-col gap-4">
           {[
             ['key', 'This device signs it', `It uses a key that was made on ${deviceName} and can't be copied off it.`],
@@ -445,7 +446,6 @@ export function TrustLine({
             <Fingerprint value={fingerprint} label={`${deviceName} fingerprint`} />
           </div>
         ) : null}
-      </Sheet>
-    </>
+    </Sheet>
   );
 }

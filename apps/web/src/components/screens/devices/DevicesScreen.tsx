@@ -5,6 +5,9 @@ import type { DevicesView, PcView, PhoneView, SignerKind, ThisDevice } from '@/d
 import { BRAND, PLATFORM_LABEL, setupCommandFor } from '@/lib/brand';
 import { checkPcName, deviceIconFor, PC_NAME_MAX, shownDeviceName } from '@/lib/device-name';
 import { useOrigin } from '@/lib/use-origin';
+import { useWide } from '@/lib/use-wide';
+import { signInAddress } from '@/lib/qr';
+import { QrCode } from '@/components/ui/QrCode';
 import { formatAgo, formatDate } from '@/lib/time';
 import { useNow } from '@/lib/use-now';
 import { PageBody, PageHeader } from '@/components/app/Page';
@@ -20,6 +23,7 @@ import { Icon } from '@/components/ui/icons';
 import { Sheet } from '@/components/ui/Sheet';
 import { SkeletonCards } from '@/components/ui/Skeleton';
 import { PairPcSheet, PairThisDeviceSheet } from './PairSheets';
+import { PcCodePanel } from './PcCodePanel';
 
 export interface DevicesScreenProps {
   data: DevicesView | null;
@@ -32,6 +36,28 @@ export interface DevicesScreenProps {
   onDevicePaired: (d: ThisDevice) => void;
 }
 
+/** On a computer's screen: get a phone onto this account with its camera. The code holds only this site's sign-in address. */
+function AddDeviceCard({ origin }: { origin: string }) {
+  return (
+    <section aria-labelledby="add-h" className="mt-8">
+      <SectionHeading id="add-h">Add a phone or tablet</SectionHeading>
+      <Card>
+        <div className="flex items-start gap-6">
+          <QrCode address={signInAddress(origin)} label="QR code that opens the sign-in page on a phone" className="w-44 shrink-0" />
+          <div className="min-w-0">
+            <p className="font-semibold text-ink">Point your phone&apos;s camera here</p>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink-2">
+              <li>Sign in on the phone.</li>
+              <li>Tap Install, then press &ldquo;Pair this device&rdquo; on the Devices page.</li>
+              <li>On your computer, press Yes when it asks &ldquo;Is this device yours?&rdquo;</li>
+            </ol>
+          </div>
+        </div>
+      </Card>
+    </section>
+  );
+}
+
 type RevokeTarget = { id: string; name: string; kind: 'pc' | 'phone' | 'tablet'; self?: boolean };
 type RenameTarget = { id: string; name: string };
 
@@ -40,6 +66,7 @@ const signerIcon = (kind: SignerKind, name: string) => deviceIconFor(kind, name)
 
 export function DevicesScreen({ data, loading, error, onReload, onRevoke, onRename, onDevicePaired }: DevicesScreenProps) {
   const origin = useOrigin();
+  const wide = useWide();
   const [pairPc, setPairPc] = useState(false);
   const [pairMe, setPairMe] = useState(false);
   const [rename, setRename] = useState<RenameTarget | null>(null);
@@ -76,6 +103,8 @@ export function DevicesScreen({ data, loading, error, onReload, onRevoke, onRena
               />
             </section>
 
+            {wide && origin ? <AddDeviceCard origin={origin} /> : null}
+
             <section aria-labelledby="pcs-h" className="mt-8">
               <SectionHeading
                 id="pcs-h"
@@ -95,6 +124,7 @@ export function DevicesScreen({ data, loading, error, onReload, onRevoke, onRena
                       <PcItem
                         key={pc.device_id}
                         pc={pc}
+                        paired={!!me && !me.revoked && data.can_sign}
                         onRename={() => setRename({ id: pc.device_id, name: pc.name })}
                         onRevoke={() => setRevoke({ id: pc.device_id, name: pc.name, kind: 'pc' })}
                       />
@@ -308,7 +338,7 @@ function ThisDeviceCard({
   );
 }
 
-function PcItem({ pc, onRename, onRevoke }: { pc: PcView; onRename: () => void; onRevoke: () => void }) {
+function PcItem({ pc, paired, onRename, onRevoke }: { pc: PcView; paired: boolean; onRename: () => void; onRevoke: () => void }) {
   const now = useNow();
   const status = pc.revoked
     ? 'Revoked'
@@ -322,7 +352,8 @@ function PcItem({ pc, onRename, onRevoke }: { pc: PcView; onRename: () => void; 
           ? `Not reachable · last seen ${formatAgo(pc.last_sync_at, now)}`
           : 'Not reachable';
   return (
-    <li className="flex flex-col gap-3 border-b border-line p-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+    <li className="border-b border-line p-4 last:border-b-0">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <DeviceChip
         kind="pc"
         name={pc.name}
@@ -349,6 +380,8 @@ function PcItem({ pc, onRename, onRevoke }: { pc: PcView; onRename: () => void; 
       ) : (
         <Badge tone="red" icon="xCircle">Revoked</Badge>
       )}
+      </div>
+      {paired && !pc.revoked ? <PcCodePanel pc={pc} /> : null}
     </li>
   );
 }

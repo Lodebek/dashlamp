@@ -113,7 +113,8 @@ export async function meNotificationsTest(ctx: Ctx): Promise<Response> {
 /** DELETE /api/v1/me/notifications/:id (a device id). Works whether or not notifications are set up here. */
 export async function meNotificationsUnsubscribe(ctx: Ctx): Promise<Response> {
   const { svc } = ctx;
-  const user = await requireUser(ctx);
+  // Answered even when locked: it is part of signing out, and only ever takes something away.
+  const user = await requireUser(ctx, { whileLocked: true });
   const id = pathUuid(ctx.params['id']);
   if (!id) throw notFound('device_not_found', 'No such device on your account.');
   await deletePushSubscription(user.userId, svc.db, id);

@@ -17,6 +17,7 @@ import { checkToken, hashToken, type TokenScope } from '@dashlamp/core';
 import type { Ctx } from '../context.js';
 import { findTokenByHash } from '../data/preauth.js';
 import { touchToken } from '../data/devices.js';
+import { browserLockFor, isLocked, deviceLocked } from '../lock.js';
 import { forbidden, notSignedIn, signInAgain, tooManyRequests, unauthorized } from '../http/errors.js';
 import type { SessionUser } from './types.js';
 
@@ -70,6 +71,11 @@ export async function requireToken(ctx: Ctx, allowed: readonly TokenScope[]): Pr
 export interface UserOptions {
   /** Require a sign-in newer than ServerConfig.freshAuthSeconds. */
   fresh?: boolean;
+  /**
+   * Answered even while this browser's device lock is closed. Only the unlock exchange and what
+   * sign-out needs: everything else a locked device asks is refused.
+   */
+  whileLocked?: boolean;
 }
 
 export async function requireUser(ctx: Ctx, options: UserOptions = {}): Promise<SessionUser> {
@@ -85,5 +91,7 @@ export async function requireUser(ctx: Ctx, options: UserOptions = {}): Promise<
     if (age > ctx.svc.config.freshAuthSeconds) throw signInAgain();
   }
   ctx.owner = user.userId;
+  ctx.lock = await browserLockFor(ctx, user);
+  if (!options.whileLocked && ctx.lock && isLocked(ctx.lock, ctx.now())) throw deviceLocked();
   return user;
 }

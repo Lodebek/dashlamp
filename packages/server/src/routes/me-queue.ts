@@ -18,8 +18,11 @@
 import {
   allowedActions,
   MAX_CLOCK_SKEW_SECONDS,
+  type NoReply,
   MAX_REPLY_LIFETIME_SECONDS,
+  parseDeviceProof,
   payloadProblem,
+  type DeviceProof,
   validateEnvelopeShape,
   verifySignature,
   waitDigest,
@@ -27,9 +30,12 @@ import {
   type SignedReply,
   type WaitSnapshot,
 } from '@dashlamp/core';
-import type { QueueResponse, QueueSession, QueueWait, ReplyInfo, ReplyResponse } from '../api-types.js';
+import type { BrowserSession, QueueResponse, QueueSession, QueueWait, ReplyInfo, ReplyResponse } from '../api-types.js';
 import { requireUser } from '../auth/guards.js';
+import { requireDeviceUnlocked } from '../lock.js';
+import { browserSessions, withoutReportedTwice } from '../browser-rows.js';
 import type { Ctx } from '../context.js';
+import { listBrowserTabs } from '../data/browser-tabs.js';
 import { getDevice, listPcs, listPhones } from '../data/devices.js';
 import { knock, readMarkState } from '../data/marks.js';
 import { KNOCK_GRACE_SECONDS, pcReach, shouldKnock, type PcReach } from '../reach.js';
@@ -135,6 +141,7 @@ export async function meQueue(ctx: Ctx): Promise<Response> {
   const sessionRows = await listSessions(owner, svc.db);
   const waitRows = await listOpenWaits(owner, svc.db);
   const replies = await listRecentReplies(owner, svc.db, RECENT_REPLIES);
+  const chatTabs: BrowserSession[] = browserSessions(await listBrowserTabs(owner, svc.db, now), now, svc.config.unresponsiveAfterSeconds);
 
   const livePcs = new Map(pcs.filter((p) => !p.revoked).map((p) => [p.device_id, p]));
   // "checking" is not "gone": a session is only called unresponsive once its PC failed to answer.
@@ -168,6 +175,8 @@ export async function meQueue(ctx: Ctx): Promise<Response> {
       failed: s.failed,
       ran_seconds: s.ran_seconds,
       ready: s.ready,
+      can_end: s.can_end,
+      ...(s.no_reply ? { no_reply: s.no_reply as NoReply } : {}),
     }))
     .sort((a, b) => {
       const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status];
@@ -183,7 +192,8 @@ export async function meQueue(ctx: Ctx): Promise<Response> {
     away: pcs.some((p) => !p.revoked && p.away),
     pcs,
     phones,
-    sessions,
+    sessions: withoutReportedTwice(sessions, chatTabs),
+    browser_sessions: chatTabs,
     waits,
     replies: replies.map(toReplyInfo),
     mark,
@@ -198,13 +208,17 @@ export async function meReplyPost(ctx: Ctx): Promise<Response> {
   const { svc } = ctx;
   const user = await requireUser(ctx);
   const owner = user.userId;
-  const raw = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['envelope', 'signature']);
+  const raw = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['envelope', 'signature', 'proof']);
   const envelope = raw['envelope'];
   const signature = raw['signature'];
   if (!validateEnvelopeShape(envelope) || typeof signature !== 'string' || signature.length > 200) {
     throw badRequest('malformed_reply', 'This reply is not in the expected format. Update the app and try again.');
   }
-  const signed: SignedReply = { envelope, signature };
+  // The proof of an unlock is the PC's to judge; here it is only carried, beside what was signed.
+  const proof = raw['proof'] === undefined ? undefined : parseDeviceProof(raw['proof']);
+  if (proof === null) throw badRequest('malformed_reply', 'This reply is not in the expected format. Update the app and try again.');
+  const signed: SignedReply & { proof?: DeviceProof } = { envelope, signature, ...(proof ? { proof } : {}) };
+  await requireDeviceUnlocked(ctx, owner, envelope.device_id);
   const now = ctx.now();
 
   const phone = await getDevice(owner, svc.db, envelope.device_id);

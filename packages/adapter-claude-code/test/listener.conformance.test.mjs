@@ -56,9 +56,9 @@ afterAll(() => {
   for (const d of [...homes, ...builds]) fs.rmSync(d, { recursive: true, force: true });
 });
 
-function run(start, home, hookJson) {
+function run(start, home, hookJson, attended = '1') {
   const [cmd, args] = start(home);
-  const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: attended, WSLENV: 'CLAUDE_CODE_SESSION_ATTENDED' } });
   live.add(p);
   const err = [];
   p.stderr.on('data', (c) => err.push(c));
@@ -187,4 +187,13 @@ describe.each(impls)('listener conformance: %s', (_name, start) => {
     deliver(home, slot, 'mine');
     expect((await a.done).stderr.toString()).toBe('mine');
   }, 120_000);
+});
+
+describe.each(impls)('%s listener, a run with nobody at it', (_name, start) => {
+  it('exits 0 at once and registers nothing', async () => {
+    const home = newHome();
+    const { done } = run(start, home, undefined, '0');
+    expect((await done).code).toBe(0);
+    expect(fs.existsSync(reg(home))).toBe(false);
+  }, 30_000);
 });

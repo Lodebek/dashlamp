@@ -14,7 +14,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sleep, startClaude, until, type ClaudeRun, type HostEvent } from '../src/claude.js';
 import { askingSession, type HookCall } from '../src/standin.js';
 import { devices, webkit, type Page } from 'playwright-core';
-import { pressInConfirmWindow } from '../src/confirm-window.js';
+import { pressInConfirmWindow, REAL_WINDOW } from '../src/confirm-window.js';
+import type { PhoneConfirmAnswer, PhoneToConfirm } from '../../companion/dist/confirm.js';
+import { Daemon } from '../../companion/dist/daemon.js';
+import { ensurePipePath } from '../../companion/dist/paths.js';
+import { TrustStore } from '../../companion/dist/stores.js';
 import { openSession, pick, startStack, text, WEB, type Stack } from '../src/stack.js';
 
 const ON = process.env.DASHLAMP_E2E === '1';
@@ -43,6 +47,13 @@ const needsYou = async (marker: string): Promise<boolean> => {
   const region = s.page.locator('section', { has: s.page.getByRole('heading', { name: /Needs you/ }) }).first();
   return (await region.count()) > 0 && (await region.innerText()).includes(marker);
 };
+/**
+ * The answers Claude Code handed the model for its question boxes, in order, read from the tool results
+ * ("question"="answer"). This is what was delivered. What the model then writes about it is its own choice of
+ * words (it has answered "only the two words I chose" with one of them), so the tests do not read that.
+ */
+const delivered = (r: ClaudeRun): string[] => r.all('tool_result').flatMap((t) => [...(t.text ?? '').matchAll(/"="([^"]*)"/g)].map((m) => m[1]!));
+const chose = (...words: string[]) => words.map((w) => expect.stringMatching(new RegExp(`^${w}`)));
 const send = (name: RegExp | string) => s.page.getByRole('button', { name }).first().click();
 
 describe.skipIf(!ON)('desk and queue, both ends real', () => {
@@ -69,15 +80,14 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await withdrawn(r, q1);
 
     const q2 = await asked(r, 1, 'AskUserQuestion');
-    // Same page, no reload, no Dismiss: the second question has to be answerable as it arrives.
+    // Same page, no reload, nothing to dismiss: the second question has to be answerable as it arrives.
     await pick(s.page, /^Dark/);
-    expect(await text(s.page)).toMatch(/Your last answer was delivered at/);
+    expect(await text(s.page)).toMatch(/Delivered \d{1,2}:\d{2}.*checked on E2E PC/);
     await send(/Sign and send answer/);
     await withdrawn(r, q2);
 
-    const done = await finished(r);
-    expect(done.text).toMatch(/blue/i);
-    expect(done.text).toMatch(/dark/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Blue', 'Dark'));
   });
 
   it('2. "Something else": a typed answer to a question box', async () => {
@@ -88,7 +98,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await s.page.getByRole('textbox', { name: 'Your answer' }).fill('Green');
     await send(/Sign and send answer/);
     await withdrawn(r, q);
-    expect((await finished(r)).text).toMatch(/green/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Green'));
   });
 
   it('3. a permission prompt allowed from the browser: the tool runs', async () => {
@@ -158,7 +169,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await pick(s.page, /^Blue/); // picked, not sent
     const question = (q.input as { questions: { question: string }[] }).questions[0]!.question;
     r.allowAtDesk(q, { [question]: 'Red' });
-    expect((await finished(r)).text).toMatch(/red/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Red'));
     // The open page has to stop offering an answer, and say why.
     await until(async () => !(await s.page.getByRole('button', { name: /Sign and send answer/ }).isVisible()), 'the open page to stop offering the answer', 30_000);
     expect(await needsYou('DESK-G7')).toBe(false);
@@ -182,8 +194,10 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await send(/Sign and send answer/);
     await withdrawn(a, qa);
 
-    expect((await finished(b)).text).toMatch(/blue/i);
-    expect((await finished(a)).text).toMatch(/red/i);
+    await finished(b);
+    expect(delivered(b)).toEqual(chose('Blue'));
+    await finished(a);
+    expect(delivered(a)).toEqual(chose('Red'));
   });
 
   it('9. "Leave it for when I\'m back": the browser lets go, the desk still answers', async () => {
@@ -198,7 +212,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     expect(r.all('withdrawn')).toHaveLength(0); // the dialog at the desk is still up
     const question = (q.input as { questions: { question: string }[] }).questions[0]!.question;
     r.allowAtDesk(q, { [question]: 'Red' });
-    expect((await finished(r)).text).toMatch(/red/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Red'));
   });
 
   it('10. phone-sized screen: a question can be answered with real taps', async () => {
@@ -213,7 +228,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
       expect(box && box.y >= 0 && box.y + box.height <= 780).toBeTruthy(); // on screen without scrolling
       await button.click();
       await withdrawn(r, q);
-      expect((await finished(r)).text).toMatch(/blue/i);
+      await finished(r);
+      expect(delivered(r)).toEqual(chose('Blue'));
       const overflow = await s.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(overflow).toBeLessThanOrEqual(1); // no sideways scrolling
     } finally {
@@ -238,7 +254,11 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await sleep(2000);
     const question = (q.input as { questions: { question: string }[] }).questions[0]!.question;
     r.allowAtDesk(q, { [question]: 'Red' });
-    expect((await finished(r)).text).toMatch(/red/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Red'));
+    // Claude Code is still running its closing hooks when its result arrives. If the last of them (SessionEnd) reached
+    // the restarted program, it would rightly file the session as finished, and this is about a program that heard nothing.
+    await until(() => r.exited, 'Claude Code to exit', 60_000);
     await s.startCompanion();
     // The open question lived only in the old program's memory. The session is remembered as needing the person, so it
     // stays listed under Needs you (never in no list at all), marked as one to answer at the desk.
@@ -250,7 +270,7 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await until(async () => {
       await s.page.goto(`${WEB}/app`);
       await sleep(1500);
-      return (await s.page.locator('section', { has: s.page.getByRole('heading', { name: /Needs you/ }) }).first().innerText()).includes('Answer at your desk');
+      return /CRASH-L12[^]*Answer at your desk/.test(await s.page.locator('section', { has: s.page.getByRole('heading', { name: /Needs you/ }) }).first().innerText());
     }, 'the session to be marked Answer at your desk', 90_000);
   });
 
@@ -324,9 +344,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await until(() => button.isEnabled(), 'the send button to turn on', 10_000);
     await button.click();
     await withdrawn(r, q);
-    const done = (await finished(r)).text ?? '';
-    expect(done).toMatch(/blue/i);
-    expect(done).toMatch(/large/i);
+    await finished(r);
+    expect(delivered(r).sort()).toEqual(chose('Blue', 'Large'));
   });
 
   it('17. a browser with no signing key: it shows the question, cannot answer, and says what to do', async () => {
@@ -344,7 +363,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     }
     const question = (q.input as { questions: { question: string }[] }).questions[0]!.question;
     r.allowAtDesk(q, { [question]: 'Red' });
-    expect((await finished(r)).text).toMatch(/red/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Red'));
   });
 
   it('18. the editor is closed mid-question: the queue lets go of it', async () => {
@@ -414,88 +434,142 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
       .split('\n')
       .some((l) => hex(l).includes(hex(code)) && /trusted/.test(l) && !/NOT trusted/.test(l));
 
-  it("20. an iPhone-engine browser (WebKit): paired through the PC's own window, then answers with taps", async () => {
-    await s.stopCompanion();
-    await s.startCompanion({ confirmWindow: true });
-    const { ask } = await askingSession(s.home, 'IPHONE20', 'IPHONE20: which option?', ['Left', 'Right']);
-    const wk = await webkit.launch({ headless: true });
-    try {
-      const phone = devices['iPhone 15']!;
-      const page = await (await wk.newContext({ ...phone })).newPage();
-      const code = await pairNewDevice(page);
+  /**
+   * Scenarios 20 and 21 run twice. Headless (always): the PC program runs inside the test, and a
+   * stand-in takes the place of its "Is this device yours?" window. With the real window: only when
+   * DASHLAMP_E2E_REAL_WINDOW=1, because it opens on the screen of whoever is at this computer.
+   */
+  for (const real of [false, true]) {
+    const how = real ? "the PC's real window (needs DASHLAMP_E2E_REAL_WINDOW=1)" : "a stand-in for the PC's window";
+    describe.skipIf(real && !REAL_WINDOW)(how, () => {
+      let daemon: Daemon | null = null;
+      const questions: PhoneToConfirm[] = [];
+      let reply: PhoneConfirmAnswer = 'yes';
 
-      // The PC asks on its own screen; press Yes there, as the person would.
-      const pressed = pressInConfirmWindow(code, 'Yes, the codes match');
-      expect(hex(pressed.shown)).toBe(hex(code)); // the PC shows the same code as the phone
-      expect(pressed.focused).toBe("No, don't trust it"); // Enter alone never trusts
-      await until(() => pcTrusts(code), 'the PC to trust the new device after Yes', 30_000);
+      const startPc = async (): Promise<void> => {
+        await s.stopCompanion();
+        if (real) return s.startCompanion({ confirmWindow: true });
+        questions.length = 0;
+        daemon = new Daemon({
+          home: s.home,
+          pipe: ensurePipePath({ DASHLAMP_HOME: s.home }),
+          confirmPhone: async (phone) => (questions.push(phone), reply),
+          amberlight: { dirs: [s.amberlightDir] },
+        });
+        await daemon.start();
+        daemon.setAway(true);
+      };
+      const stopPc = async (): Promise<void> => {
+        await daemon?.stop();
+        daemon = null;
+        await s.stopCompanion();
+        await s.startCompanion();
+      };
+      /** Read from the PC's own file while the program is inside this test: the command line would block it. */
+      const trusts = (code: string): boolean =>
+        real ? pcTrusts(code) : new TrustStore(s.home).list().some((p) => !p.revoked && hex(p.fingerprint) === hex(code));
+      /** The person at the PC reads the code and answers. */
+      const answerAtPc = async (code: string, yes: boolean): Promise<void> => {
+        if (real) {
+          const pressed = pressInConfirmWindow(code, yes ? 'Yes, the codes match' : "No, don't trust it");
+          expect(hex(pressed.shown)).toBe(hex(code)); // the PC shows the same code as the phone
+          expect(pressed.focused).toBe("No, don't trust it"); // Enter alone never trusts
+          return;
+        }
+        const q = await until(() => questions.find((p) => hex(p.fingerprint) === hex(code)), 'the PC to ask about the new device', 60_000);
+        expect(q.name).toBeTruthy();
+      };
 
-      await page.goto(`${WEB}/app`);
-      await openSession(page, 'IPHONE20');
-      const option = page.getByRole('main').locator('label').filter({ hasText: /^Right/ }).first();
-      await option.waitFor({ timeout: 60_000 });
-      await option.tap();
-      const button = page.getByRole('button', { name: /Sign and send answer/ });
-      await until(async () => button.isEnabled(), 'the send button to turn on', 30_000);
-      const box = await button.boundingBox();
-      expect(box && box.y >= 0 && box.y + box.height <= phone.viewport.height).toBeTruthy(); // on screen without scrolling
-      await button.tap();
-      const r = await Promise.race([ask.done, sleep(60_000).then(() => null)]);
-      expect(r, 'the session was not answered within 60 s').not.toBeNull();
-      expect(Object.values(JSON.parse(r!.out).hookSpecificOutput.decision.updatedInput.answers)).toEqual(['Right']);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      expect(overflow).toBeLessThanOrEqual(1); // no sideways scrolling
-
-      // The key must survive a reload: it lives in the browser's own storage, and a lost key means pairing again.
-      await page.goto(`${WEB}/app/devices`);
-      await page.getByRole('heading', { name: 'Devices' }).first().waitFor({ timeout: 30_000 });
-      await until(async () => hex(await text(page)).includes(hex(code)), 'the device page to still show this device after a reload', 30_000);
-    } finally {
-      ask.kill();
-      await wk.close().catch(() => {});
-      await s.stopCompanion();
-      await s.startCompanion();
-    }
-  });
-
-  it('21. a new browser the person says No to: the PC refuses its answer, and a trusted browser still can', async () => {
-    await s.stopCompanion();
-    await s.startCompanion({ confirmWindow: true });
-    const { ask } = await askingSession(s.home, 'NOTRUST21', 'NOTRUST21: which option?', ['Left', 'Right']);
-    const other = await s.browser.newContext({ viewport: { width: 412, height: 780 } });
-    try {
-      const page = await other.newPage();
-      const code = await pairNewDevice(page);
-      pressInConfirmWindow(code, "No, don't trust it");
-      await sleep(2000);
-      expect(pcTrusts(code)).toBe(false);
-
-      await page.goto(`${WEB}/app`);
-      await openSession(page, 'NOTRUST21');
-      await pick(page, /^Right/);
-      await page.getByRole('button', { name: /Sign and send answer/ }).click();
-      let seen = '';
-      try {
-        await until(async () => /not signed by a device your PC trusts/i.test((seen = await text(page))), 'the page to say the PC refused it', 60_000);
-      } catch (e) {
-        throw new Error(`${(e as Error).message}. The page says: ${seen.slice(-700)}`);
+      if (!real) {
+        it('the window it stands in for starts on "No": Enter alone never trusts', () => {
+          const built = fs.readFileSync(path.resolve(import.meta.dirname, '../../companion/dist/confirm.js'), 'utf8');
+          expect(built).toMatch(/x:Name="No"[^>]*IsDefault="True"/);
+          expect(built).not.toMatch(/x:Name="Yes"[^>]*IsDefault="True"/);
+          expect(built).toContain("$window.FindName('No').Focus()");
+          expect(built).toContain('4 + 32 + 256 + 4096 + 65536'); // the plain box: the second button, No, is the default
+        });
       }
-      expect(ask.finished).toBe(false); // nothing reached the session
 
-      await s.page.goto(`${WEB}/app`);
-      await openSession(s.page, 'NOTRUST21');
-      await pick(s.page, /^Left/);
-      await send(/Sign and send answer/);
-      const r = await Promise.race([ask.done, sleep(60_000).then(() => null)]);
-      expect(r, 'the trusted browser could not answer within 60 s').not.toBeNull();
-      expect(Object.values(JSON.parse(r!.out).hookSpecificOutput.decision.updatedInput.answers)).toEqual(['Left']);
-    } finally {
-      ask.kill();
-      await other.close();
-      await s.stopCompanion();
-      await s.startCompanion();
-    }
-  });
+      it("20. an iPhone-engine browser (WebKit): paired through the PC's confirm step, then answers with taps", async () => {
+        reply = 'yes';
+        await startPc();
+        const { ask } = await askingSession(s.home, 'IPHONE20', 'IPHONE20: which option?', ['Left', 'Right']);
+        const wk = await webkit.launch({ headless: true });
+        try {
+          const phone = devices['iPhone 15']!;
+          const page = await (await wk.newContext({ ...phone })).newPage();
+          const code = await pairNewDevice(page);
+
+          // The PC asks on its own screen; the person says Yes there.
+          await answerAtPc(code, true);
+          await until(() => trusts(code), 'the PC to trust the new device after Yes', 30_000);
+
+          await page.goto(`${WEB}/app`);
+          await openSession(page, 'IPHONE20');
+          const option = page.getByRole('main').locator('label').filter({ hasText: /^Right/ }).first();
+          await option.waitFor({ timeout: 60_000 });
+          await option.tap();
+          const button = page.getByRole('button', { name: /Sign and send answer/ });
+          await until(async () => button.isEnabled(), 'the send button to turn on', 30_000);
+          const box = await button.boundingBox();
+          expect(box && box.y >= 0 && box.y + box.height <= phone.viewport.height).toBeTruthy(); // on screen without scrolling
+          await button.tap();
+          const r = await Promise.race([ask.done, sleep(60_000).then(() => null)]);
+          expect(r, 'the session was not answered within 60 s').not.toBeNull();
+          expect(Object.values(JSON.parse(r!.out).hookSpecificOutput.decision.updatedInput.answers)).toEqual(['Right']);
+          const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          expect(overflow).toBeLessThanOrEqual(1); // no sideways scrolling
+
+          // The key must survive a reload: it lives in the browser's own storage, and a lost key means pairing again.
+          await page.goto(`${WEB}/app/devices`);
+          await page.getByRole('heading', { name: 'Devices' }).first().waitFor({ timeout: 30_000 });
+          await until(async () => hex(await text(page)).includes(hex(code)), 'the device page to still show this device after a reload', 30_000);
+        } finally {
+          ask.kill();
+          await wk.close().catch(() => {});
+          await stopPc();
+        }
+      });
+
+      it('21. a new browser the person says No to: the PC refuses its answer, and a trusted browser still can', async () => {
+        reply = 'no';
+        await startPc();
+        const { ask } = await askingSession(s.home, 'NOTRUST21', 'NOTRUST21: which option?', ['Left', 'Right']);
+        const other = await s.browser.newContext({ viewport: { width: 412, height: 780 } });
+        try {
+          const page = await other.newPage();
+          const code = await pairNewDevice(page);
+          await answerAtPc(code, false);
+          await sleep(2000);
+          expect(trusts(code)).toBe(false);
+
+          await page.goto(`${WEB}/app`);
+          await openSession(page, 'NOTRUST21');
+          await pick(page, /^Right/);
+          await page.getByRole('button', { name: /Sign and send answer/ }).click();
+          let seen = '';
+          try {
+            await until(async () => /not signed by a device your PC trusts/i.test((seen = await text(page))), 'the page to say the PC refused it', 60_000);
+          } catch (e) {
+            throw new Error(`${(e as Error).message}. The page says: ${seen.slice(-700)}`);
+          }
+          expect(ask.finished).toBe(false); // nothing reached the session
+
+          await s.page.goto(`${WEB}/app`);
+          await openSession(s.page, 'NOTRUST21');
+          await pick(s.page, /^Left/);
+          await send(/Sign and send answer/);
+          const r = await Promise.race([ask.done, sleep(60_000).then(() => null)]);
+          expect(r, 'the trusted browser could not answer within 60 s').not.toBeNull();
+          expect(Object.values(JSON.parse(r!.out).hookSpecificOutput.decision.updatedInput.answers)).toEqual(['Left']);
+        } finally {
+          ask.kill();
+          await other.close();
+          await stopPc();
+        }
+      });
+    });
+  }
 
   it('22. a question waits and nobody touches anything: the database is left alone, and the answer still arrives', async () => {
     // The hosted database is paid for by the hour it is awake and sleeps when nothing asks it
@@ -529,7 +603,8 @@ describe.skipIf(!ON)('desk and queue, both ends real', () => {
     await pick(s.page, /^Blue/);
     await send(/Sign and send answer/);
     await withdrawn(r, q);
-    expect((await finished(r)).text).toMatch(/blue/i);
+    await finished(r);
+    expect(delivered(r)).toEqual(chose('Blue'));
     expect(s.cli('status')).toMatch(/through the change counter/);
   });
 

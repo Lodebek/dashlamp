@@ -4,6 +4,12 @@
 # The delivery goes from the inbox file to stderr without passing through a variable, a temp file
 # or an argument list, so it never shows in a process list or a shell history.
 
+# A run with nobody at it (claude -p and the like): waiting here would stop it from finishing.
+case ${CLAUDE_CODE_SESSION_ATTENDED:-} in
+  0) exit 0 ;;
+  '') case ${CLAUDE_CODE_ENTRYPOINT:-} in sdk-*) exit 0 ;; esac ;;
+esac
+
 home=$1
 [ -n "$home" ] && [ -d "$home" ] || exit 0
 

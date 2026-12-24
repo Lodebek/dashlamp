@@ -5,8 +5,9 @@
  * (the hosted platform has no scheduled functions), at most every few minutes per server instance.
  * These statements never return rows to a caller.
  */
-import { CONVERSATION_PAGE_KEEP_SECONDS, CONVERSATION_REQUEST_SECONDS } from '@dashlamp/core';
+import { CONVERSATION_PAGE_KEEP_SECONDS, CONVERSATION_REQUEST_SECONDS, FILE_KEEP_SECONDS, FILE_REQUEST_SECONDS } from '@dashlamp/core';
 import type { Queryable } from '../db/types.js';
+import { BROWSER_TAB_KEEP_SECONDS } from './browser-tabs.js';
 import { HELD_REPLY_SECONDS } from './replies.js';
 
 /**
@@ -57,4 +58,75 @@ export async function deleteStaleConversations(db: Queryable, now: number): Prom
          or not exists (select 1 from public.sessions s where s.owner_id = conversation_requests.owner_id and s.session_id = conversation_requests.session_id)`,
     [now, CONVERSATION_REQUEST_SECONDS],
   );
+}
+
+/**
+ * Sealed lists and chunks of made files are kept for an hour, a request for a file for two minutes
+ * after it was made or last fed; all go once their session is no longer listed by its PC.
+ */
+export async function deleteStaleFiles(db: Queryable, now: number): Promise<void> {
+  await db.query(
+    `delete from public.made_lists
+      where uploaded_at < to_timestamp($1) - make_interval(secs => $2)
+         or not exists (select 1 from public.sessions s where s.owner_id = made_lists.owner_id and s.session_id = made_lists.session_id)`,
+    [now, FILE_KEEP_SECONDS],
+  );
+  await db.query(
+    `delete from public.file_chunks
+      where uploaded_at < to_timestamp($1) - make_interval(secs => $2)
+         or not exists (select 1 from public.sessions s where s.owner_id = file_chunks.owner_id and s.session_id = file_chunks.session_id)`,
+    [now, FILE_KEEP_SECONDS],
+  );
+  await db.query(
+    `delete from public.file_requests
+      where active_at < to_timestamp($1) - make_interval(secs => $2)
+         or not exists (select 1 from public.sessions s where s.owner_id = file_requests.owner_id and s.session_id = file_requests.session_id)`,
+    [now, FILE_REQUEST_SECONDS],
+  );
+}
+
+/** Sends of added files and their sealed chunks are kept an hour, and go with their session. */
+export async function deleteStaleDrops(db: Queryable, now: number): Promise<void> {
+  await db.query(
+    `delete from public.drop_chunks where uploaded_at < to_timestamp($1) - make_interval(secs => $2)`,
+    [now, FILE_KEEP_SECONDS],
+  );
+  await db.query(
+    `delete from public.drop_requests
+      where created_at < to_timestamp($1) - make_interval(secs => $2)
+         or not exists (select 1 from public.sessions s where s.owner_id = drop_requests.owner_id and s.session_id = drop_requests.session_id)`,
+    [now, FILE_KEEP_SECONDS],
+  );
+}
+
+/** A browser that stopped reporting is closed, or has had the extension removed: its chat tabs go. */
+export async function deleteStaleBrowserTabs(db: Queryable, now: number): Promise<void> {
+  await db.query(`delete from public.browser_tabs where synced_at < to_timestamp($1)`, [now - BROWSER_TAB_KEEP_SECONDS]);
+}
+
+/**
+ * A request to start a session loses the person's words once it has expired unanswered, and the
+ * row (how it ended) is removed after a day.
+ */
+export async function deleteStaleStarts(db: Queryable, now: number): Promise<void> {
+  await db.query(
+    `update public.start_requests set status = 'expired', signed = null, settled_at = to_timestamp($1)
+      where status in ('queued', 'taken') and expires_at <= to_timestamp($1)`,
+    [now],
+  );
+  await db.query(`delete from public.start_requests where created_at < to_timestamp($1) - interval '1 day'`, [now]);
+}
+
+/** Requests to end a session or show a code: unanswered ones expire, and the row is removed after a day. */
+export async function deleteStaleLockNonces(db: Queryable, now: number): Promise<void> {
+  await db.query(`delete from public.lock_nonces where expires_at <= to_timestamp($1)`, [now]);
+}
+
+export async function deleteStaleAsks(db: Queryable, now: number): Promise<void> {
+  await db.query(
+    `update public.pc_asks set status = 'expired', signed = null, settled_at = to_timestamp($1)
+      where status in ('queued', 'taken') and expires_at <= to_timestamp($1)`,
+    [now],
+  );
+  await db.query(`delete from public.pc_asks where created_at < to_timestamp($1) - interval '1 day'`, [now]);
 }

@@ -89,7 +89,7 @@ export function createDevAuth(options: DevAuthOptions = {}): DevAuth {
     const authenticatedAt = Number(atPart);
     const now = Math.floor(clock() / 1000);
     if (authenticatedAt > now + 60 || now - authenticatedAt > maxAge) return null;
-    return { userId, authenticatedAt };
+    return { userId, authenticatedAt, sessionId: macPart };
   }
 
   return {

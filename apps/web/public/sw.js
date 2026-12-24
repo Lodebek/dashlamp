@@ -1,15 +1,17 @@
 /*
- * DashLamp notifications worker. It does three things and nothing else:
+ * DashLamp notifications worker. It does four things and nothing else:
  *   push                     show the notification the server sent, or close one ("clear"); any push
  *                            may carry `badge`, the count for the app icon
  *   notificationclick        open the session's page, reusing a window of this app if one is open; or, for
  *                            the "Mark read" button on a result, mark it read and open nothing
  *   pushsubscriptionchange   get a new address from the browser (the app registers it next time
  *                            it opens; this worker makes no network calls of its own)
+ *   fetch, one request       "Share into DashLamp": take the shared text on the device and open New
+ *                            session with it after the `#`, which never leaves the device
  *
- * No Cache Storage, on purpose: pages always come fresh from the server. The fetch listener below does
- * nothing (it never answers a request); Chrome wants one before it offers to install the app. The one
- * network call this file makes is "Mark read" on a result notification (markRead), a request the
+ * No Cache Storage, on purpose: pages always come fresh from the server. The fetch listener below answers
+ * only the share request and leaves every other request alone; Chrome wants one before it offers to
+ * install the app. The one network call this file makes is "Mark read" on a result notification (markRead), a request the
  * signed-in person asked for with a tap.
  * This file is served with Cache-Control: no-store and registered with updateViaCache 'none'.
  *
@@ -32,9 +34,27 @@ self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
-// Present only so the browser offers to install the app. It never answers a request, so every
-// request goes to the network exactly as it would without a worker.
-self.addEventListener('fetch', () => {});
+// Answers one request, the share target's POST (app/manifest.ts). Every other request goes to the
+// network exactly as it would without a worker.
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  if (!request || request.method !== 'POST') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin || url.pathname !== '/app/share') return;
+  event.respondWith(openNewSession(request));
+});
+
+async function openNewSession(request) {
+  let words = '';
+  try {
+    const form = await request.formData();
+    const parts = ['title', 'text', 'url'].map((k) => form.get(k)).filter((v) => typeof v === 'string' && v.trim() !== '');
+    words = [...new Set(parts)].join('\n').slice(0, 4000);
+  } catch {
+    words = ''; // unreadable: open the page with an empty box
+  }
+  return Response.redirect(self.location.origin + '/app/new' + (words ? '#shared=' + encodeURIComponent(words) : ''), 303);
+}
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());

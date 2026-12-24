@@ -53,6 +53,11 @@ export class ListenerFiles {
     return path.join(this.home, 'inbox', session);
   }
 
+  /** A listener registered for this session and left its file, whether or not it still runs. */
+  everRegistered(session: string): boolean {
+    return SESSION_ID_RE.test(session) && fs.existsSync(this.regPath(session));
+  }
+
   /** The live registration for a session, or null (none, damaged, process gone, or not touched lately). */
   read(session: string): Registration | null {
     if (!SESSION_ID_RE.test(session)) return null;

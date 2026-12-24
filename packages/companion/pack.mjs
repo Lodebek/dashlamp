@@ -37,7 +37,7 @@ if (!cli.startsWith('#!/usr/bin/env node')) fs.writeFileSync(path.join(out, 'cli
 fs.copyFileSync(path.join(root, 'packages/adapter-claude-code/hook.mjs'), path.join(out, 'hooks/claude-code.mjs'));
 fs.copyFileSync(path.join(root, 'packages/adapter-antigravity/hook.mjs'), path.join(out, 'hooks/antigravity.mjs'));
 fs.mkdirSync(path.join(out, 'hooks/listener'), { recursive: true });
-for (const f of ['Listener.cs', 'listener.sh', 'listener.mjs']) fs.copyFileSync(path.join(root, 'packages/adapter-claude-code/listener', f), path.join(out, 'hooks/listener', f));
+for (const f of ['Listener.cs', 'listener.sh', 'listener.mjs', 'StartSession.cs']) fs.copyFileSync(path.join(root, 'packages/adapter-claude-code/listener', f), path.join(out, 'hooks/listener', f));
 // The npm page gets its own short README, written for someone installing the program.
 fs.copyFileSync(path.join(here, 'README.npm.md'), path.join(out, 'README.md'));
 const licence = [path.join(here, 'LICENSE'), path.join(root, 'LICENSE')].find((p) => fs.existsSync(p));

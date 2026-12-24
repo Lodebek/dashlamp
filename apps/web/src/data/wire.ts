@@ -10,6 +10,7 @@ import type {
   AdapterId,
   DecisionScope,
   DecisionStatus,
+  NoReply,
   PhoneDevicePublic,
   ReplyAction,
   ReplyRejection,
@@ -38,6 +39,8 @@ export interface ReplyInfo {
 
 export interface PcInfo {
   device_id: Uuid;
+  /** The computer's published public keys (core PcPublicKeys). Unchecked until parsed. */
+  keys?: unknown;
   name: string;
   /** Free text from the PC, e.g. "win32", "darwin", "linux". */
   platform: string;
@@ -76,6 +79,10 @@ export interface QueueSession {
   ran_seconds?: number | null;
   /** Never started a turn (today's READY). */
   ready?: boolean;
+  /** Started from a device and still running, so a device can end it. */
+  can_end?: boolean;
+  /** Why it cannot be answered from a device (core NoReply). */
+  no_reply?: NoReply;
 }
 
 export interface QueueWait extends WaitSnapshot {
@@ -84,12 +91,19 @@ export interface QueueWait extends WaitSnapshot {
 }
 
 /** GET /api/v1/me/queue */
+/** A browser chat tab the extension reported (server api-types BrowserSession): shaped like a session, never with a wait. */
+export interface BrowserSession extends QueueSession {
+  browser: { site: string; browser_name: string; device_name: string };
+}
+
 export interface QueueResponse {
   server_time: UnixSeconds;
   away: boolean;
   pcs: PcInfo[];
   phones: PhoneDevicePublic[];
   sessions: QueueSession[];
+  /** Absent from an older server. */
+  browser_sessions?: BrowserSession[];
   waits: QueueWait[];
   /** The 20 most recent replies, newest first. */
   replies: ReplyInfo[];
@@ -188,9 +202,26 @@ export interface NotificationSubscribeResponse {
 /** GET /api/v1/me/sessions/:id/conversation: sealed pages, still closed. */
 export interface ConversationListResponse {
   pc_device_id: Uuid;
-  pages: Array<{ first: number; total: number; sealed: unknown; uploaded_at: UnixSeconds }>;
+  /** signature: the computer's own, over the sealed page and where it belongs. */
+  pages: Array<{ first: number; total: number; sealed: unknown; uploaded_at: UnixSeconds; signature?: string; answers?: number }>;
   /** Set while a request for a page is waiting for the PC. */
   pending?: unknown;
+  /** The sealed list of files the session made. */
+  files?: { sealed: unknown; uploaded_at: UnixSeconds; signature?: string } | null;
+}
+
+/** POST/GET/DELETE /api/v1/me/drops and POST .../chunks: one send of added files. */
+export interface DropResponse {
+  request_id: Uuid;
+  pc_device_id: Uuid;
+  status: 'uploading' | 'ready' | 'taken' | 'added' | 'refused' | 'withdrawn';
+  reason: string | null;
+  /** Which file the reason is about, counted from 0. */
+  file: number | null;
+  /** Added, and the session hears of it when it stops. */
+  held: boolean;
+  /** Pieces the server has, as [file, part]. */
+  have: [number, number][];
 }
 
 /** POST /api/v1/me/sessions/:session_id/mark ({ action, finished_at }) */
@@ -222,4 +253,27 @@ export interface NotifyPrefsResponse {
   ok: true;
   device_id: Uuid;
   prefs: NotifyPrefsWire;
+}
+
+/** GET /api/v1/me/folders: each computer's offered folders, sealed for this account's devices. */
+export interface FoldersResponse {
+  folders: { pc_device_id: Uuid; sealed: unknown }[];
+}
+
+/** POST, GET and DELETE /api/v1/me/starts. */
+export interface StartResponse {
+  request_id: Uuid;
+  pc_device_id: Uuid;
+  status: 'queued' | 'taken' | 'started' | 'refused' | 'withdrawn' | 'expired';
+  reason: string | null;
+  session_id: Uuid | null;
+}
+
+/** POST /api/v1/me/asks and GET /api/v1/me/asks/:id. */
+export interface AskResponse {
+  request_id: Uuid;
+  pc_device_id: Uuid;
+  kind: 'end' | 'show_code';
+  status: 'queued' | 'taken' | 'done' | 'refused' | 'expired';
+  reason: string | null;
 }

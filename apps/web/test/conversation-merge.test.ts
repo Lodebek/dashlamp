@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergePages, type OpenedPage } from '../src/lib/conversation-merge';
+import { answersAsk, mergePages, type OpenedPage } from '../src/lib/conversation-merge';
 import type { ConversationTurn } from '../src/lib/core';
 
 const t = (text: string, who: 'you' | 'agent' = 'agent'): ConversationTurn => ({ who, text, at: null });
@@ -62,5 +62,18 @@ describe('isSameMessage', () => {
     expect(isSameMessage('One thing', 'Another thing')).toBe(false);
     expect(isSameMessage('', 'x')).toBe(false);
     expect(isSameMessage('x', '  ')).toBe(false);
+  });
+});
+
+describe('whether a stored page answers a request', () => {
+  const ask = { requested_at: 1000, request: 7 };
+  it('goes by the request number when the PC says which it answered', () => {
+    expect(answersAsk({ uploaded_at: 1005, answers: 6 }, ask)).toBe(false);
+    expect(answersAsk({ uploaded_at: 1000, answers: 7 }, ask)).toBe(true);
+    expect(answersAsk({ uploaded_at: 1001, answers: 8 }, ask)).toBe(true);
+  });
+  it('goes by the server clock for a PC program that does not say', () => {
+    expect(answersAsk({ uploaded_at: 999 }, ask)).toBe(false);
+    expect(answersAsk({ uploaded_at: 1000 }, ask)).toBe(true);
   });
 });

@@ -55,7 +55,7 @@ export function runHook(script, args, payload, env = {}, opts = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [script, ...args], {
-      env: { ...process.env, ...env },
+      env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: '1', ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

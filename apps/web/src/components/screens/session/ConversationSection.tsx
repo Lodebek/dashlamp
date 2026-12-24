@@ -6,11 +6,15 @@ import { waitNote } from '@/lib/conversation-wait';
 import type { ConversationTurn } from '@/lib/core';
 import { cn } from '@/lib/cn';
 import { formatClock, formatDate } from '@/lib/time';
-import { AgentText } from '@/components/ui/AgentText';
+import { AgentText, type FileLinks } from '@/components/ui/AgentText';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/icons';
 import { Spinner } from '@/components/ui/Spinner';
 import type { ConversationHook } from './use-conversation';
+import { placeFiles } from '@/lib/made-files';
+import type { MadeFile } from '@/lib/core';
+import { MadeStrip } from './MadeStrip';
+import type { MadeCache } from './use-made-files';
 
 /** "2:02 PM" for today, "19 Dec, 2:02 PM" for another day. */
 function turnTime(at: number): string {
@@ -32,6 +36,8 @@ function Time({ at }: { at: number | null }) {
 /** The session page's own scrolling column, when it is the one that scrolls (phones); null when the page scrolls. */
 function scrollBox(): HTMLElement | null {
   const el = document.querySelector<HTMLElement>('[data-session-scroll]');
+  // In a box on a wider page (the public demo) the page around it is never scrolled from here.
+  if (el?.closest('[data-framed]')) return el;
   return el && el.scrollHeight > el.clientHeight + 1 && getComputedStyle(el).overflowY !== 'visible' ? el : null;
 }
 
@@ -55,10 +61,10 @@ function DidList({ items }: { items: string[] }) {
   );
 }
 
-function Turn({ turn }: { turn: ConversationTurn }) {
+function Turn({ turn, made, status, links }: { turn: ConversationTurn; made?: ReactNode; status?: ReactNode; links?: FileLinks | undefined }) {
   if (turn.who === 'you') {
     return (
-      <li className="flex flex-col items-end gap-0.5 pl-6">
+      <li className="flex flex-col items-end gap-0.5 pl-6" {...(status ? { 'data-sent': true } : {})}>
         <p className="flex items-baseline gap-1.5 text-xs font-medium text-ink-2">
           <span>You{turn.via ? <span className="font-normal"> · from {turn.via}</span> : null}</span>
           <Time at={turn.at} />
@@ -66,15 +72,17 @@ function Turn({ turn }: { turn: ConversationTurn }) {
         <div className="max-w-full rounded-2xl rounded-tr-md bg-accent-soft px-3 py-2 text-[0.9375rem] leading-[1.5] whitespace-pre-wrap text-ink wrap-anywhere">
           {turn.text}
         </div>
+        {status}
       </li>
     );
   }
   return (
     <li className="flex min-w-0 flex-col gap-0.5 pr-1">
       <div className="min-w-0 rounded-2xl rounded-tl-md border border-line bg-surface px-3 py-2">
-        {turn.text.trim() ? <AgentText text={turn.text} collapseAt={1500} /> : null}
+        {turn.text.trim() ? <AgentText text={turn.text} collapseAt={1500} fileLinks={links} /> : null}
         {turn.did?.length ? <DidList items={turn.did} /> : null}
       </div>
+      {made}
       <Time at={turn.at} />
     </li>
   );
@@ -99,6 +107,12 @@ export interface ConversationSectionProps {
   /** What the server believes of the PC; an offline PC is said so at once instead of showing a spinner. */
   pcConnection?: PcConnection;
   className?: string;
+  /** Files made, their previews, and how to open one full screen. */
+  cache: MadeCache;
+  onOpenFiles: (files: MadeFile[], at: number) => void;
+  links?: FileLinks | undefined;
+  /** The status line of the message just sent, under the turn that is that message. */
+  sent?: { index: number; status: ReactNode } | null;
   /** Placed just after the last turn; the page watches it to know the end of the conversation is being read. */
   endRef?: RefObject<HTMLDivElement | null>;
 }
@@ -108,13 +122,16 @@ export interface ConversationSectionProps {
  * never a blocking error. Starts scrolled to the end the first time turns appear, and keeps the
  * reading position when earlier turns are added above.
  */
-export function ConversationSection({ conv, pcName, pcConnection, className, endRef }: ConversationSectionProps) {
+export function ConversationSection({ conv, pcName, pcConnection, className, endRef, cache, onOpenFiles, links, sent }: ConversationSectionProps) {
   const { state, merged, askedAt, loadingEarlier, earlierFailed, showEarlier, retry } = conv;
   const elapsed = useElapsedSeconds(state === 'loading' ? askedAt : null);
   const turns = merged.turns;
   const first = turns.length ? turns[0]!.index : null;
   const scrolled = useRef(false);
   const anchor = useRef<{ height: number; top: number; first: number | null } | null>(null);
+  const placed = placeFiles(turns, conv.made?.files ?? [], merged.hasEarlier);
+  const strip = (files: Parameters<typeof MadeStrip>[0]['files'] | undefined) =>
+    files?.length ? <MadeStrip files={files} cache={cache} pcName={pcName} onOpen={onOpenFiles} /> : null;
 
   useLayoutEffect(() => {
     if (first === null) return;
@@ -142,6 +159,8 @@ export function ConversationSection({ conv, pcName, pcConnection, className, end
     showEarlier();
   };
 
+  // Turns the cloud already held are shown at once, and said to be from before.
+  const held = turns.length > 0;
   let note: ReactNode = null;
   if (state === 'not_paired') {
     note = (
@@ -152,7 +171,7 @@ export function ConversationSection({ conv, pcName, pcConnection, className, end
         </ButtonLink>
       </p>
     );
-  } else if (state === 'loading') {
+  } else if (state === 'loading' && !held) {
     const w = waitNote({ elapsedSeconds: elapsed, pcName, connection: pcConnection });
     note = (
       <div role="status" className="flex flex-col gap-1 text-sm text-ink-2">
@@ -199,6 +218,12 @@ export function ConversationSection({ conv, pcName, pcConnection, className, end
       <h2 id="conversation-h" className="sr-only">
         Conversation
       </h2>
+      {conv.refused ? (
+        <p role="alert" className="flex items-start gap-2 text-sm font-medium text-red-strong">
+          <Icon name="alert" size={18} className="mt-0.5 shrink-0" />
+          <span>Something here was not signed by {pcName}, so it is not shown.</span>
+        </p>
+      ) : null}
       {note}
       {turns.length ? (
         <>
@@ -212,9 +237,24 @@ export function ConversationSection({ conv, pcName, pcConnection, className, end
           ) : null}
           <ol className="flex flex-col gap-2" aria-label="Conversation, oldest first">
             {turns.map(({ index, turn }) => (
-              <Turn key={index} turn={turn} />
+              <Turn key={index} turn={turn} made={strip(placed.byTurn.get(index))} links={links} status={sent?.index === index ? sent.status : undefined} />
             ))}
           </ol>
+          {strip(placed.atEnd)}
+          {conv.made?.more ? <p className="text-xs text-ink-2">{`${conv.made.more} more files were made. See them on ${pcName}.`}</p> : null}
+          {state === 'loading' || conv.refreshing ? (
+            <p role="status" data-conversation-stale className="flex items-center gap-2 text-sm text-ink-2">
+              <Spinner size={16} />
+              <span>Getting the latest from {pcName}. What is shown is from before.</span>
+            </p>
+          ) : conv.behind ? (
+            <div role="status" data-conversation-stale className="flex flex-wrap items-center gap-x-3 text-sm text-ink-2">
+              <span>{pcName} did not send the latest, so this may be out of date.</span>
+              <Button size="sm" variant="ghost" icon="refresh" onClick={retry}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
           <div ref={endRef} aria-hidden="true" data-conversation-end className="h-2" />
         </>
       ) : null}

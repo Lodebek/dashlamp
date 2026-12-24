@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { attentionOf, groupQueue, markAction, QUEUE_LISTS, summaryText, type Attention, type QueueList } from '@/lib/queue-groups';
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import type { NotifyPrefs, PcView, QueueItem, QueueView } from '@/data/types';
 import { modeOf, type SessionMode } from '@/lib/notify-prefs';
 import { BRAND } from '@/lib/brand';
@@ -17,7 +17,9 @@ import { Button, ButtonLink, IconButton } from '@/components/ui/Button';
 import { Card, SectionHeading } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Icon } from '@/components/ui/icons';
+import { LinkPrefetch } from '@/components/ui/link-prefetch';
 import { SkeletonCards } from '@/components/ui/Skeleton';
+import { WaitingStatus } from '@/components/ui/WaitingStatus';
 import { ListDot, SessionRow } from './QueueItems';
 import { RowSheet } from './RowSheet';
 
@@ -26,7 +28,11 @@ export interface QueueScreenProps {
   loading: boolean;
   error: string | null;
   updatedAt: number | null;
+  /** Set while the list is this tab's kept copy: when it was fetched. */
+  staleSince?: number | null;
   onRefresh: () => void;
+  /** Where "New session" leads. Absent (the public demo): no such button. */
+  newSessionHref?: string;
   /** A one-time offer shown above the list (the container passes the notifications prompt). */
   prompt?: ReactNode;
   /** Marks one result read or unread. */
@@ -37,11 +43,14 @@ export interface QueueScreenProps {
   notify?: { prefs: NotifyPrefs; onMode: (sessionId: string, mode: SessionMode) => void } | null;
 }
 
-export function QueueScreen({ queue, loading, error, updatedAt, onRefresh, prompt, onMark, onMarkAllRead, notify }: QueueScreenProps) {
+export function QueueScreen({ queue, loading, error, updatedAt, staleSince, onRefresh, prompt, onMark, onMarkAllRead, notify, newSessionHref }: QueueScreenProps) {
+  const prefetch = useContext(LinkPrefetch);
   const [sheetFor, setSheetFor] = useState<string | null>(null);
   const pcs = new Map((queue?.pcs ?? []).map((p) => [p.device_id, p]));
   const activePcs = (queue?.pcs ?? []).filter((p) => !p.revoked);
   const items = queue?.items ?? [];
+  // Browser chat tabs need no PC: with any of them there, the list shows.
+  const nothingConnected = activePcs.length === 0 && items.length === 0;
   const groups = groupQueue(items);
   const attention = attentionOf(groups);
   const waiting = groups.needs;
@@ -57,7 +66,16 @@ export function QueueScreen({ queue, loading, error, updatedAt, onRefresh, promp
       <PageHeader
         title="Queue"
         subtitle={<UpdatedLabel updatedAt={updatedAt} />}
-        actions={<IconButton icon="refresh" label="Refresh now" onClick={onRefresh} />}
+        actions={
+          <>
+            {newSessionHref && activePcs.length > 0 ? (
+              <ButtonLink href={newSessionHref} prefetch={prefetch} variant="primary" size="sm" icon="plus">
+                New session
+              </ButtonLink>
+            ) : null}
+            <IconButton icon="refresh" label="Refresh now" onClick={onRefresh} />
+          </>
+        }
       />
       <PageBody>
         <h2 className="sr-only">Your PCs</h2>
@@ -71,6 +89,11 @@ export function QueueScreen({ queue, loading, error, updatedAt, onRefresh, promp
           <SkeletonCards count={3} label="Loading your sessions" />
         ) : queue ? (
           <div className="flex flex-col gap-2">
+            {staleSince && !error ? (
+              <Banner tone="info" busy live title={`Showing the last list from ${formatClock(staleSince)}. Updating…`}>
+                <WaitingStatus />
+              </Banner>
+            ) : null}
             {waking ? (
               <Banner tone="info" busy live title="Waking up the service">
                 It rests when nobody is using it, to stay on the free plan. This takes about {queue.waking_eta_s ?? 10} more
@@ -83,7 +106,7 @@ export function QueueScreen({ queue, loading, error, updatedAt, onRefresh, promp
               </Banner>
             ) : null}
 
-            {activePcs.length === 0 ? null : <SummaryLine attention={attention} onMarkAllRead={markable ? onMarkAllRead : undefined} />}
+            {nothingConnected ? null : <SummaryLine attention={attention} onMarkAllRead={markable ? onMarkAllRead : undefined} />}
             {activePcs.length === 0 ? null : <PcPanel pcs={activePcs} />}
             <PcProblems pcs={activePcs} waiting={waiting} />
             {activePcs.length === 0 ? null : prompt}
@@ -92,7 +115,7 @@ export function QueueScreen({ queue, loading, error, updatedAt, onRefresh, promp
 
         {queue && !waking ? (
           <>
-            {activePcs.length === 0 ? (
+            {nothingConnected ? (
               <EmptyState
                 className="mt-3"
                 icon="pc"
@@ -151,7 +174,8 @@ export function QueueScreen({ queue, loading, error, updatedAt, onRefresh, promp
         target={sheetItem ? { id: sheetItem.session.session_id, title: sheetItem.session.title, action: onMark ? markAction(sheetItem) : null } : null}
         onClose={() => setSheetFor(null)}
         onMark={(read) => sheetItem && onMark?.(sheetItem, read)}
-        mode={notify && sheetItem ? modeOf(notify.prefs, sheetItem.session.session_id) : null}
+        // Browser chat tabs send no notifications, so there is nothing to choose for them.
+        mode={notify && sheetItem && !sheetItem.browser ? modeOf(notify.prefs, sheetItem.session.session_id) : null}
         onMode={notify?.onMode}
       />
     </>

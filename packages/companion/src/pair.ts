@@ -91,6 +91,7 @@ export async function pair(opts: PairOptions): Promise<PairResult> {
           };
         }
         saveCredentials(opts.home, {
+          name,
           server_url: server,
           token: r.token,
           pc_device_id: r.pc_device_id,

@@ -27,6 +27,7 @@ import type {
   TokensResponse,
 } from '../api-types.js';
 import { requireUser } from '../auth/guards.js';
+import { requireActionCheck } from '../lock.js';
 import type { Ctx } from '../context.js';
 import {
   countLiveTokens,
@@ -54,6 +55,7 @@ export async function meDeviceRegister(ctx: Ctx): Promise<Response> {
   const { svc } = ctx;
   const user = await requireUser(ctx, { fresh: true });
   const body = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['name', 'public_key_jwk']);
+  await requireActionCheck(ctx, user.userId, body); // trusting a new device
   const name = reqString(body, 'name', { max: CAPS.deviceName });
   const jwk = parsePublicJwk(body['public_key_jwk']);
   if (!jwk) throw badRequest('invalid_public_key', 'public_key_jwk must be the public half of an ECDSA P-256 key, as WebCrypto exports it.');

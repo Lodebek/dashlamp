@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import type { SessionMode } from '@/lib/notify-prefs';
 import { buttonClasses } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/icons';
 import { Sheet } from '@/components/ui/Sheet';
+import { LinkPrefetch } from '@/components/ui/link-prefetch';
 import { SessionNotifyChoice } from '@/components/ui/SessionNotifyChoice';
 
 /** The session a sheet is about. `action` is the mark that applies to it now, if any (see markAction). */
@@ -39,6 +40,7 @@ export function RowSheet({
   showOpen?: boolean;
   children?: ReactNode;
 }) {
+  const prefetch = useContext(LinkPrefetch);
   const action = target && onMark ? target.action : null;
   const id = target?.id ?? '';
   return (
@@ -61,7 +63,7 @@ export function RowSheet({
           {mode && onMode ? <SessionNotifyChoice mode={mode} onChange={(m) => onMode(id, m)} /> : null}
           {children}
           {showOpen ? (
-            <Link href={`/app/session/${id}`} className={buttonClasses('primary', 'lg') + ' w-full'} onClick={onClose}>
+            <Link href={`/app/session/${id}`} prefetch={prefetch} className={buttonClasses('primary', 'lg') + ' w-full'} onClick={onClose}>
               Open
             </Link>
           ) : null}

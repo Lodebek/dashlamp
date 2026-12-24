@@ -65,6 +65,7 @@ export interface HarnessOptions {
   config?: Partial<CompanionConfig>;
   paired?: boolean;
   trustPhone?: boolean;
+  showCode?: (deviceName: string, pcCode: string) => Promise<boolean>;
   clock?: () => number;
   /** Listen where `dashlamp start` would (the stored random name), instead of a test pipe. */
   realPipe?: boolean;
@@ -74,6 +75,9 @@ export interface HarnessOptions {
   confirmPhone?: PhoneConfirm;
   /** The server offers the change counter (as the real one does). Default: an older server without it. */
   counter?: boolean;
+  /** Stands in for the program that opens a session's window. Default: none. */
+  launcher?: NonNullable<ConstructorParameters<typeof Daemon>[0]['launcher']>;
+  notify?: NonNullable<ConstructorParameters<typeof Daemon>[0]['notify']>;
   watch?: NonNullable<ConstructorParameters<typeof Daemon>[0]['watch']>;
   /** Status folders of Amberlight to read, and timings. Default: none. */
   amberlight?: NonNullable<ConstructorParameters<typeof Daemon>[0]['amberlight']>;
@@ -136,6 +140,9 @@ export async function startHarness(opts: HarnessOptions = {}): Promise<Harness> 
     ...(opts.presence ? { presence: opts.presence } : {}),
     ...(opts.confirmPhone ? { confirmPhone: opts.confirmPhone } : {}),
     ...(opts.watch ? { watch: opts.watch } : {}),
+    ...(opts.launcher ? { launcher: opts.launcher } : {}),
+    ...(opts.showCode ? { showCode: opts.showCode } : {}),
+    ...(opts.notify ? { notify: opts.notify } : {}),
     ...(opts.amberlight ? { amberlight: opts.amberlight } : {}),
   });
   await daemon.start();
@@ -194,7 +201,8 @@ export function runHook(
 ): Promise<HookRun> {
   return new Promise((resolve) => {
     const started = Date.now();
-    const env = typeof pipe === 'string' ? { ...process.env, DASHLAMP_PIPE: pipe } : { ...process.env, DASHLAMP_PIPE: '', ...pipe.env };
+    const base = { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: '1' };
+    const env = typeof pipe === 'string' ? { ...base, DASHLAMP_PIPE: pipe } : { ...base, DASHLAMP_PIPE: '', ...pipe.env };
     const child = spawn(process.execPath, [script, ...args], {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],

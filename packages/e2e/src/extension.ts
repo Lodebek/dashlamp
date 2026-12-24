@@ -1,5 +1,5 @@
 /**
- * A real Chrome or Edge with the DashLamp Light extension loaded, for the extension's workflow
+ * A real Chrome or Edge with the DashLamp extension loaded, for the extension's workflow
  * tests (test/extension.test.ts).
  *
  * How the extension gets in: Google Chrome no longer honours --load-extension (removed from branded
@@ -40,7 +40,8 @@ export async function launchWithExtension(channel: 'chrome' | 'msedge', extDir: 
     headless: true,
     viewport: { width: 1280, height: 800 },
     ignoreDefaultArgs: ['--disable-extensions'],
-    args: ['--enable-unsafe-extension-debugging', '--remote-debugging-port=0'],
+    // Chrome's own notification centre, which has no screen when headless: never a Windows toast.
+    args: ['--enable-unsafe-extension-debugging', '--remote-debugging-port=0', '--disable-features=NativeNotifications,SystemNotifications'],
   });
   const browser = context.browser();
   if (!browser) throw new Error('No browser object for the persistent context');

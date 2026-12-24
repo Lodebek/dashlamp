@@ -26,17 +26,22 @@ export function fromOldPage(pathname: string, header: string | null): boolean {
 }
 
 /**
- * The browser toolbar light (apps/extension) is installed from a browser's store and updated on
+ * The browser extension (apps/extension) is installed from a browser's store and updated on
  * the store's schedule, so it cannot carry PAGE_VERSION. It names itself in CLIENT_HEADER instead
- * ("light/<n>") and is let past the page-version check on exactly one call: reading the queue.
- * Every other route, and every method that can change something, is judged by fromOldPage as
- * before. Sign-in is still required: this only skips the stale-page check.
+ * ("light/<n>") and is let past the page-version check on exactly two calls: reading the queue and
+ * reporting its own chat tabs. Every other route and method is judged by fromOldPage as before.
+ * Sign-in is still required, and the cross-site guard still applies: this only skips the
+ * stale-page check.
  */
 export const CLIENT_HEADER = 'x-dashlamp-client';
 const LIGHT_CLIENT = /^light\/[1-9][0-9]{0,3}$/;
 const LIGHT_READS: ReadonlySet<string> = new Set(['/api/v1/me/queue']);
 
-/** True for the toolbar light reading the queue (GET only). */
+/** The extension's one write: what its chat tabs are doing (state and title). */
+const LIGHT_WRITES: ReadonlySet<string> = new Set(['/api/v1/me/browser-tabs']);
+
+/** True for the extension reading the queue (GET) or reporting its chat tabs (POST). */
 export function fromToolbarLight(method: string, pathname: string, client: string | null): boolean {
-  return method === 'GET' && LIGHT_READS.has(pathname) && client !== null && LIGHT_CLIENT.test(client);
+  const calls = method === 'GET' ? LIGHT_READS : method === 'POST' ? LIGHT_WRITES : null;
+  return !!calls && calls.has(pathname) && client !== null && LIGHT_CLIENT.test(client);
 }

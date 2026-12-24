@@ -6,6 +6,7 @@ import { useAuthState } from '@/data/session';
 import type { QueueView } from '@/data/types';
 import { canAnswerHere } from '@/lib/answerable';
 import { clearBadge, setBadge } from '@/lib/badge';
+import { readLastQueue, saveLastQueue, type LastQueue } from '@/lib/last-queue';
 import { applyMarks, MARK_TTL_MS, pruneMarks, readAllMarks, type PendingMarks } from '@/lib/optimistic-marks';
 import { attentionOf, attentionTotal, groupQueue, type Attention } from '@/lib/queue-groups';
 import { STATUS } from '@/lib/status';
@@ -30,12 +31,14 @@ export const QUEUE_POLL_MS = 5000;
  */
 export const QUEUE_RECHECK_S = 30 * 60;
 
-interface AppData {
+export interface AppData {
   queue: QueueView | null;
   error: string | null;
   loading: boolean;
   /** When the queue was last fetched successfully, in seconds. */
   updatedAt: number | null;
+  /** When the list on screen is this tab's kept copy, not yet refreshed: when it was fetched. */
+  staleSince: number | null;
   refresh: () => Promise<void>;
   /** Needs you that this device can answer (the Queue tab's meaning before attention counts existed). */
   needsYouCount: number;
@@ -55,6 +58,9 @@ interface AppData {
 
 const Ctx = createContext<AppData | null>(null);
 
+/** For the public demo, which fills the same context from its pretend account instead of the API. */
+export const AppDataContext = Ctx;
+
 /**
  * One queue poll for the whole signed-in app: the queue page, the tab-bar badges and the setup
  * progress all read from it, so the backend is asked once every few seconds, not once per widget.
@@ -68,8 +74,18 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const marksRef = useRef(marks);
   marksRef.current = marks;
 
+  // This tab's last list, shown until the first answer arrives (src/lib/last-queue.ts). Read after
+  // the first render: the prerendered page has no list, and must match it.
+  const [kept, setKept] = useState<LastQueue | null>(null);
+  useEffect(() => setKept(readLastQueue(nowSeconds())), []);
+  const data = res.data ?? kept?.queue ?? null;
+  const staleSince = !res.data && kept ? kept.at : null;
+
   useEffect(() => {
-    if (res.data) setUpdatedAt(nowSeconds());
+    if (!res.data) return;
+    const at = nowSeconds();
+    setUpdatedAt(at);
+    saveLastQueue(res.data, at);
   }, [res.data]);
 
   // A PC was asked to check in. If it answers, the counter moves and the queue is read again. If
@@ -91,7 +107,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [signedOut, updatedAt, reload]);
 
   // Marks laid over the data until it catches up (or they are too old): see src/lib/optimistic-marks.ts.
-  const rawItems = res.data?.items;
+  const rawItems = data?.items;
   useEffect(() => {
     if (!rawItems || Object.keys(marks).length === 0) return;
     const prune = () => setMarks((m) => pruneMarks(rawItems, m, Date.now()));
@@ -101,8 +117,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [rawItems, marks]);
 
   const queue = useMemo(
-    () => (res.data ? { ...res.data, items: applyMarks(res.data.items, marks, Date.now()) } : null),
-    [res.data, marks],
+    () => (data ? { ...data, items: applyMarks(data.items, marks, Date.now()) } : null),
+    [data, marks],
   );
 
   const groups = useMemo(() => groupQueue(queue?.items ?? []), [queue]);
@@ -112,8 +128,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   // The count on the app icon follows the queue, and goes when the person signs out.
   useEffect(() => {
     if (signedOut) clearBadge();
-    else if (queue) setBadge(total);
-  }, [signedOut, queue !== null, total]); // eslint-disable-line react-hooks/exhaustive-deps
+    else if (queue && staleSince === null) setBadge(total);
+  }, [signedOut, queue !== null, staleSince !== null, total]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const putBack = useCallback((ids: string[], at: number) => {
     setMarks((m) => {
@@ -156,13 +172,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, [res.data, reload, putBack, toast]);
 
-  const pcs = new Map((res.data?.pcs ?? []).map((p) => [p.device_id, p]));
+  const pcs = new Map((data?.pcs ?? []).map((p) => [p.device_id, p]));
   const needsYouCount =
-    res.data?.items.filter((i) => STATUS[i.session.status].group === 'needs' && canAnswerHere(i, pcs.get(i.pc_device_id)))
+    data?.items.filter((i) => STATUS[i.session.status].group === 'needs' && canAnswerHere(i, pcs.get(i.pc_device_id)))
       .length ?? 0;
 
   return (
-    <Ctx.Provider value={{ queue, error: res.error, loading: res.loading, updatedAt, refresh: res.reload, needsYouCount, attention, marks, mark, markAll }}>
+    <Ctx.Provider value={{ queue, error: res.error, loading: res.loading, updatedAt: updatedAt ?? staleSince, staleSince, refresh: res.reload, needsYouCount, attention, marks, mark, markAll }}>
       <Presence active={!signedOut} />
       {children}
     </Ctx.Provider>

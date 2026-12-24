@@ -12,12 +12,11 @@ export const BRAND = {
   setupCommand: `npx ${PRODUCT.slug} setup`,
   /** Key used for this app's own browser storage (theme choice, drafts). */
   storagePrefix: PRODUCT.slug,
-  tagline: 'Answer your desk AI agents from your phone.',
-  description:
-    'See which AI coding session needs you, then reply, allow or deny from your phone. Every reply is signed on your phone and checked on your PC.',
+  tagline: 'Approve anywhere, from your phone or any of your devices.',
+  description: 'Your AI agents stop and wait for you. DashLamp lets them reach you wherever you are.',
   maker: { name: 'Lodebek', url: 'https://lodebek.com' },
   /** Public repository. Set when it exists; links to it are hidden while this is null. */
-  repoUrl: null as string | null,
+  repoUrl: 'https://github.com/Lodebek/dashlamp' as string | null,
 } as const;
 
 /** Human names for the agent tools a session can come from. */
@@ -28,6 +27,8 @@ export const ADAPTER_LABEL: Record<string, string> = {
   cursor: 'Cursor',
   copilot: 'Copilot',
   browser: 'Browser chat',
+  /** Only the public demo (components/demo), which names no other company's product. */
+  demo: 'AI coding session',
 };
 
 export const PLATFORM_LABEL: Record<string, string> = {

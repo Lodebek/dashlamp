@@ -1,14 +1,18 @@
+import { applyLockNotice, type LockRecord } from '@dashlamp/core';
 import fs from 'node:fs';
 import type {
   DecisionEvent,
   PhoneDevicePublic,
   PublicKeyJwk,
   ReplyAck,
+  StartAck,
+  AskAck,
   SessionStatus,
   StandingRule,
   AdapterId,
 } from '@dashlamp/core';
 import { isPlainObject, readJsonFile, writeJsonAtomic } from './fsutil.js';
+import type { MadeEntry } from './made-files.js';
 import { statePath } from './paths.js';
 
 // ---------------------------------------------------------------------------
@@ -21,6 +25,8 @@ export interface Credentials {
   token: string;
   pc_device_id: string;
   paired_at: number;
+  /** The name this PC was paired under. */
+  name?: string;
 }
 
 export function loadCredentials(home: string): Credentials | null {
@@ -41,6 +47,7 @@ export function loadCredentials(home: string): Credentials | null {
     token: v.token,
     pc_device_id: v.pc_device_id,
     paired_at: typeof v.paired_at === 'number' ? v.paired_at : 0,
+    ...(typeof v.name === 'string' ? { name: v.name } : {}),
   };
 }
 
@@ -63,6 +70,8 @@ export interface TrustedPhone {
   /** Set when the server reports the phone revoked or no longer lists it. Never cleared by the server. */
   revoked?: boolean;
   revoked_at?: number;
+  /** Its fingerprint or face lock, from a statement its trusted key signed (locks.ts). */
+  lock?: LockRecord;
 }
 
 function isJwk(v: unknown): v is PublicKeyJwk {
@@ -109,6 +118,8 @@ export class TrustStore {
         trusted_at: typeof p.trusted_at === 'number' ? p.trusted_at : 0,
         revoked: p.revoked === true,
         ...(typeof p.revoked_at === 'number' ? { revoked_at: p.revoked_at } : {}),
+        // Kept as written: a record that no longer reads as a lock refuses, it does not open.
+        ...(isPlainObject(p.lock) && typeof p.lock.on === 'boolean' ? { lock: p.lock as unknown as LockRecord } : {}),
       });
     }
   }
@@ -122,8 +133,22 @@ export class TrustStore {
   }
 
   trust(phone: Omit<TrustedPhone, 'revoked' | 'revoked_at'>): void {
+    const before = this.get(phone.device_id);
     this.phones = this.phones.filter((p) => p.device_id !== phone.device_id);
-    this.phones.push({ ...phone, jwk: minimalJwk(phone.jwk) });
+    // Trusting the same key again does not take its lock off.
+    const same = before && before.jwk.x === phone.jwk.x && before.jwk.y === phone.jwk.y;
+    this.phones.push({ ...phone, jwk: minimalJwk(phone.jwk), ...(same && before.lock ? { lock: before.lock } : {}) });
+    this.save();
+  }
+
+  /** Takes up a lock turned on or off on a trusted device, when its own key says so. */
+  async applyLock(deviceId: string, notice: unknown): Promise<void> {
+    const phone = this.get(deviceId);
+    if (!phone || phone.revoked) return;
+    const next = await applyLockNotice(phone.lock, notice, deviceId, phone.jwk);
+    const now = this.get(deviceId); // the file may have been read again while checking
+    if (!next || !now || (now.lock && next.changed_at <= now.lock.changed_at)) return;
+    now.lock = next;
     this.save();
   }
 
@@ -251,6 +276,25 @@ export interface SessionRecord {
    * same wait is published after a restart of this program, and the phone's signature still matches.
    */
   said?: { excerpt: string; redactions: string[]; incomplete: boolean; opened_at: number };
+  /** The session's working folder, from the hook payload. Files made in it are listed (made-files.ts). Never uploaded. */
+  folder?: string;
+  /** When the running (or next) turn's files are counted from, milliseconds since the epoch. */
+  turn_since?: number;
+  /** Files the session made, newest turn first, with their paths on this PC. */
+  made?: MadeEntry[];
+  /** How many made files are not in `made` because there were too many. */
+  made_more?: number;
+  /** The list changed and has not reached the cloud yet. */
+  made_unsent?: boolean;
+  /** A standing listener has registered for this session (no-reply.ts). */
+  listened?: boolean;
+  /** How the last stop was reported, and whether the tool said it was still busy. */
+  stop_mode?: 'block' | 'rewake' | 'listen';
+  not_waiting?: boolean;
+  /** Opened from one of the person's devices (starts.ts). `heard`: it has reported at least once; `first_prompt_due`: its opening words have not arrived yet. */
+  device_start?: { heard: boolean; first_prompt_due: boolean };
+  /** "Files were added" messages the session has not been given yet, oldest first (drops.ts). */
+  drop_notes?: string[];
 }
 
 export interface CacheData {
@@ -261,10 +305,20 @@ export interface CacheData {
   phones: PhoneDevicePublic[];
   sessions: SessionRecord[];
   pending_acks: ReplyAck[];
+  /** Answers to starts that a sync has not carried yet. */
+  pending_start_acks: StartAck[];
+  /** Answers to requests to end a session or show the code (asks.ts) that a sync has not carried yet. */
+  pending_ask_acks: AskAck[];
+  /** What the server was last given as this PC's folder list (starts.ts); '' when it holds none. */
+  folders_published: string;
+  /** This PC's id and key code as last published (pckeys.ts); '' when not yet. */
+  keys_published: string;
   last_sync_at: number | null;
   server_skew_seconds: number | null;
   /** Ids of phone read marks already applied, so a restart does not apply one twice. */
   applied_marks: string[];
+  /** Keys of sessions the hooks reported that have since been forgotten, so they are not called "not connected". */
+  forgotten: string[];
 }
 
 export function emptyCache(): CacheData {
@@ -276,9 +330,14 @@ export function emptyCache(): CacheData {
     phones: [],
     sessions: [],
     pending_acks: [],
+    pending_start_acks: [],
+    pending_ask_acks: [],
+    folders_published: '',
+    keys_published: '',
     last_sync_at: null,
     server_skew_seconds: null,
     applied_marks: [],
+    forgotten: [],
   };
 }
 
@@ -299,9 +358,14 @@ export function loadCache(home: string): CacheData {
     );
   }
   if (Array.isArray(v.pending_acks)) c.pending_acks = v.pending_acks as ReplyAck[];
+  if (Array.isArray(v.pending_start_acks)) c.pending_start_acks = v.pending_start_acks as StartAck[];
+  if (Array.isArray(v.pending_ask_acks)) c.pending_ask_acks = v.pending_ask_acks as AskAck[];
+  if (typeof v.folders_published === 'string') c.folders_published = v.folders_published;
+  if (typeof v.keys_published === 'string') c.keys_published = v.keys_published;
   if (typeof v.last_sync_at === 'number') c.last_sync_at = v.last_sync_at;
   if (typeof v.server_skew_seconds === 'number') c.server_skew_seconds = v.server_skew_seconds;
   if (Array.isArray(v.applied_marks)) c.applied_marks = (v.applied_marks as unknown[]).filter((x): x is string => typeof x === 'string').slice(-100);
+  if (Array.isArray(v.forgotten)) c.forgotten = (v.forgotten as unknown[]).filter((x): x is string => typeof x === 'string').slice(-2000);
   return c;
 }
 

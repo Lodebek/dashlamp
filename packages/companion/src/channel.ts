@@ -21,6 +21,8 @@ export interface PollingChannelOptions {
   fetchOnce: () => Promise<{ replies: unknown[]; server_time: number | null }>;
   sink: ReplySink;
   intervalMs: number;
+  /** A shorter wait after this many failures in a row, or null for the usual back-off. */
+  retryMs?: (failures: number) => number | null;
   /** Longest wait between attempts after repeated failures. */
   maxBackoffMs?: number;
   onError?: (e: unknown, consecutiveFailures: number) => void;
@@ -71,8 +73,10 @@ export class PollingReplyChannel implements ReplyChannel {
       this.opts.onError?.(e, this.failures);
     }
     if (gen !== this.generation) return;
-    const backoff =
-      this.failures === 0
+    const quick = this.failures === 0 ? null : (this.opts.retryMs?.(this.failures) ?? null);
+    const backoff = quick !== null
+      ? quick
+      : this.failures === 0
         ? this.opts.intervalMs
         : Math.min(this.opts.intervalMs * 2 ** Math.min(this.failures, 6), this.opts.maxBackoffMs ?? 60_000);
     this.schedule(gen, backoff);

@@ -3,8 +3,8 @@
  * browser's own notification address (a Web Push subscription) for this site. No API calls here;
  * src/data/api.ts combines this with the server.
  *
- * The service worker (public/sw.js) only shows, closes and opens notifications. It has no fetch
- * handler and caches nothing, so it can never serve an old page.
+ * The service worker (public/sw.js) shows, closes and opens notifications, and answers the one
+ * "Share into DashLamp" request. It caches nothing, so it can never serve an old page.
  */
 import { BRAND } from './brand';
 

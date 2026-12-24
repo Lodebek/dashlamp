@@ -1,5 +1,5 @@
 /**
- * DashLamp Light, the browser toolbar extension (apps/extension), in real browsers against the real
+ * The DashLamp browser extension (apps/extension): the toolbar light and Chat tabs, in real browsers against the real
  * web app, API and PC program of the private stack (src/stack.ts). Pretend sessions ask questions
  * through the real hook (src/standin.ts); nothing calls a model.
  *
@@ -7,6 +7,8 @@
  *   1      the store package: the zip from apps/extension/store/build-zip.mjs, unpacked
  *   2 - 8  the dev build (apps/extension/scripts/dev-build.mjs): the same files, with
  *          "http://localhost/*" added to the manifest's optional_host_permissions
+ *   9      the dev build with a stand-in chat site on http://127.0.0.1, a page this test serves
+ *          itself (no real chat site is contacted)
  *
  * The site is reached through a relay on its own port (src/extension.ts Relay), so step 6 can take
  * the site away and bring it back while the web app keeps running.
@@ -22,6 +24,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -282,8 +285,17 @@ describe.skipIf(!ON)('DashLamp Light, the toolbar extension, in real browsers', 
     unzip(zip.file, dir);
     const A = await launchWithExtension('chrome', dir);
     try {
-      const manifest = (await inWorker(A, () => chrome.runtime.getManifest())) as { optional_host_permissions: string[]; host_permissions?: string[]; permissions: string[] };
-      expect(manifest.optional_host_permissions).toEqual(['https://*.amplify.app/*']);
+      const manifest = (await inWorker(A, () => chrome.runtime.getManifest())) as { optional_host_permissions: string[]; optional_permissions: string[]; host_permissions?: string[]; content_scripts?: unknown; permissions: string[] };
+      expect(manifest.optional_host_permissions).toEqual([
+        'https://*.amplify.app/*',
+        'https://claude.ai/*',
+        'https://chatgpt.com/*',
+        'https://gemini.google.com/*',
+        'https://grok.com/*',
+        'https://www.meta.ai/*',
+      ]);
+      expect(manifest.optional_permissions).toEqual(['scripting']);
+      expect(manifest.content_scripts).toBeUndefined();
       expect(manifest.host_permissions).toBeUndefined();
       expect(manifest.permissions).toEqual(['storage', 'alarms', 'notifications']);
 
@@ -559,5 +571,93 @@ describe.skipIf(!ON)('DashLamp Light, the toolbar extension, in real browsers', 
     expect(await notificationIds(E)).toEqual([`session:${a.id}`, `session:${c.id}`].sort());
     expect(await recordedNotifications(E), 'nobody notified again').toEqual([]);
     await p2.close();
+  }, LONG_STEP);
+
+  it('9. Chat tabs: switched on for one site, its tab shows in the Queue as Working, then as finished, and leaves with the tab', async () => {
+    await E?.close();
+    E = undefined;
+    // Our own tiny chat page: a title, and a Stop button while a "reply" is being written.
+    const chat = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end(`<!doctype html><title>Paper boat folding - Stand-in</title><main>An invented chat.</main><form><button type="button" aria-label="Send message">Send</button></form>`);
+    });
+    await new Promise<void>((r) => chat.listen(0, '127.0.0.1', () => r()));
+    const chatUrl = `http://127.0.0.1:${(chat.address() as { port: number }).port}/c/1`;
+    const C = await launchWithExtension('chrome', buildDev(path.join(tmp, 'standin'), { standin: true }));
+    try {
+      const cs = await settingsPage(C);
+      const queuePage = await C.context.newPage();
+      await signIn(queuePage);
+      await approveSiteAccess(C, 'http://localhost/*');
+      const box = cs.getByRole('checkbox', { name: /^Show Stand-in chat tabs in my Queue/ });
+      await until(() => box.isDisabled(), 'the site checkbox to wait for a connected site', 10_000);
+      expect(await connect(cs)).toContain(`Connected to ${HOST}`);
+
+      // Off by default: an open chat tab is not watched and nothing is registered.
+      const chatPage = await C.context.newPage();
+      await chatPage.goto(chatUrl);
+      expect(await inWorker(C, () => chrome.permissions.contains({ permissions: ['scripting'] }))).toBe(false);
+      expect(await stored(C)).not.toHaveProperty('chatSent');
+
+      await approveSiteAccess(C, 'http://127.0.0.1/*');
+      await cs.bringToFront();
+      await box.check();
+      await until(async () => (await cs.locator('#chat-status').innerText()).includes('Sent to your Queue'), 'the already open tab to be sent', 30_000);
+      expect(await box.isChecked()).toBe(true);
+      const scripts = (await inWorker(C, () => chrome.scripting.getRegisteredContentScripts())) as Array<{ id: string; matches: string[] }>;
+      expect(scripts.map((x) => [x.id, x.matches])).toEqual([['chat-standin', ['http://127.0.0.1/*']]]);
+      await cs.screenshot({ path: shot('settings-5-chat-tabs-on'), fullPage: true });
+
+      const rows = async () => {
+        const r = await queuePage.request.get(`${SITE}/api/v1/me/queue`, { headers: { 'x-dashlamp-page': '99' } });
+        return ((await r.json()) as { browser_sessions?: Array<{ session_id: string; title: string; status: string; finished_at: number | null }> }).browser_sessions ?? [];
+      };
+      const queueText = async () => {
+        await queuePage.bringToFront();
+        await queuePage.goto(`${SITE}/app`);
+        await queuePage.getByText('Paper boat folding').first().waitFor({ timeout: 60_000 });
+        return (await queuePage.locator('main').innerText()).replace(/\s+/g, ' ');
+      };
+      /** The last group heading above the row. */
+      const groupOf = (text: string) =>
+        [...text.slice(0, text.indexOf('Paper boat folding')).matchAll(/Needs you|Failed|New results|Working|Idle/gi)].at(-1)?.[0].toLowerCase();
+
+      // The reply starts: Working.
+      await chatPage.bringToFront();
+      await chatPage.evaluate(() => document.querySelector('form')!.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Stop response">Stop</button>'));
+      await until(async () => (await rows())[0]?.status === 'WORKING', 'the server to hear the reply is being written', 30_000);
+      const working = await queueText();
+      expect(working).toContain('Stand-in chat');
+      expect(working).toMatch(/Chrome on (Windows PC|Mac|Linux PC)/);
+      expect(groupOf(working)).toBe('working');
+
+      // The reply ends.
+      await chatPage.evaluate(() => document.querySelector('[aria-label="Stop response"]')!.remove());
+      await until(async () => !!(await rows())[0]?.finished_at, 'the server to hear the reply finished', 30_000);
+      const done = await queueText();
+      note(`chat tab after the reply: group "${groupOf(done)}"`);
+      expect(groupOf(done)).toMatch(/new results|idle/);
+      expect(await rows()).toHaveLength(1);
+      await queuePage.screenshot({ path: shot('queue-chat-tab') });
+
+      const [row] = await rows();
+      await queuePage.goto(`${SITE}/app/session/${row!.session_id}`);
+      await queuePage.getByText('Shows state and title.').first().waitFor({ timeout: 60_000 });
+      await queuePage.screenshot({ path: shot('queue-chat-tab-opened') });
+
+      // The tab closes: the row goes.
+      await chatPage.close();
+      await until(async () => (await rows()).length === 0, 'the row to go with its tab', 30_000);
+
+      // Switched off again: the access is given back.
+      await cs.bringToFront();
+      await box.uncheck();
+      await until(async () => !(await inWorker(C, () => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }))), 'the access to be given back', 20_000);
+      expect(await inWorker(C, () => chrome.permissions.contains({ permissions: ['scripting'] }))).toBe(false);
+      expect(await hasAccess(C, SITE), 'the light keeps its own').toBe(true);
+    } finally {
+      await C.close();
+      await new Promise((r) => chat.close(() => r(null)));
+    }
   }, LONG_STEP);
 });

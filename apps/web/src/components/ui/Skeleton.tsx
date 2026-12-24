@@ -1,4 +1,5 @@
 import { cn } from '@/lib/cn';
+import { WaitingStatus } from './WaitingStatus';
 
 export function Skeleton({ className }: { className?: string }) {
   return <div aria-hidden="true" className={cn('animate-shimmer rounded-lg bg-surface-3', className)} />;
@@ -11,6 +12,7 @@ export function SkeletonCards({ count = 3, label = 'Loading' }: { count?: number
       <span className="sr-only" role="status">
         {label}
       </span>
+      <WaitingStatus />
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className="rounded-2xl border border-line bg-surface p-4 shadow-card">
           <div className="flex items-center justify-between gap-3">

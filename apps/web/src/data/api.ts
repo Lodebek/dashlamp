@@ -9,7 +9,7 @@
  * The private signing key never leaves src/lib/device-signer.ts; this file only asks it to sign.
  */
 import type { PhoneDevicePublic, ReplyEnvelope, StandingRule, UnixSeconds, Uuid, WaitSnapshot } from '@/lib/core';
-import { conversationContext, isConversationPage, notifyRegistrationText, sha256Hex, waitDigest, MAX_REPLY_LIFETIME_SECONDS } from '@/lib/core';
+import { parsePcKeys, sealFor, startTextContext, folderListContext, isFolderList, END_LIFETIME_SECONDS, END_PURPOSE, SHOW_CODE_LIFETIME_SECONDS, SHOW_CODE_PURPOSE, START_LIFETIME_SECONDS, START_PURPOSE, conversationContext, isConversationPage, isMadeList, madeListContext, notifyRegistrationText, sha256Hex, waitDigest, MAX_REPLY_LIFETIME_SECONDS } from '@/lib/core';
 import { BRAND } from '@/lib/brand';
 import {
   canSignHere,
@@ -18,12 +18,22 @@ import {
   forgetDeviceKey,
   loadDeviceKey,
   openConversationSealed,
+  openConversationSealedBytes,
+  readPcPin,
   signEnvelope,
+  signFileDropHere,
+  writePcPin,
+  signEndHere,
+  signShowCodeHere,
+  signStartHere,
   signStatement,
   uuid,
   type DeviceKeyInfo,
 } from '@/lib/device-signer';
-import type { OpenedPage } from '@/lib/conversation-merge';
+import type { OpenedPage, PageAsk } from '@/lib/conversation-merge';
+import type { DropDeps } from '@/lib/drop-flow';
+import { changedKeysWords, fromThatPc, pcTrust, type PcTrust } from '@/lib/pc-trust';
+import type { FileFetchDeps, FileStatus } from '@/lib/file-fetch';
 import {
   askPermission,
   devicePlatform,
@@ -40,7 +50,9 @@ import {
 } from '@/lib/push-client';
 import { nowSeconds } from '@/lib/time';
 import { ApiError, apiFetch } from './http';
+import { carryLockTo, checkHeader, deviceProof, riskyProof } from './lock';
 import type {
+  BrowserOrigin,
   ConversationView,
   DecisionView,
   DevicesView,
@@ -63,11 +75,15 @@ import type {
   SetupStep,
   SetupSummary,
   SignerKind,
+  StartView,
   ThisDevice,
 } from './types';
 import type {
   DecisionsResponse,
+  FoldersResponse,
+  AskResponse, StartResponse,
   ConversationListResponse,
+  DropResponse,
   DeviceRegisterResponse,
   DeviceRenameResponse,
   MarkAllResponse,
@@ -221,6 +237,7 @@ function toPcView(pc: PcInfo, now: UnixSeconds): PcView {
     connection,
     away: pc.away,
     revoked: pc.revoked,
+    ...(parsePcKeys(pc.keys) ? { keys: parsePcKeys(pc.keys)! } : {}),
   };
 }
 
@@ -239,6 +256,8 @@ function toSessionView(s: QueueSession): SessionView {
     failed: s.failed === true,
     ran_seconds: s.ran_seconds ?? null,
     ready: s.ready === true,
+    ...(s.can_end === true ? { can_end: true } : {}),
+    ...(s.no_reply ? { no_reply: s.no_reply } : {}),
   };
 }
 
@@ -253,6 +272,27 @@ function toWait(w: QueueWait): WaitSnapshot {
     redactions: w.redactions,
     incomplete: w.incomplete === true,
     opened_at: w.opened_at,
+  };
+}
+
+type BrowserRow = NonNullable<QueueResponse['browser_sessions']>[number];
+
+/** A chat tab's "where": the browser and the name its owner gave that computer. */
+function originOf(s: BrowserRow): BrowserOrigin {
+  return { site: s.browser.site, device: `${s.browser.browser_name} on ${s.browser.device_name}` };
+}
+
+/** Stands where a PC would for a chat tab's page. It is not a PC and appears in no list of PCs. */
+function browserAsPc(s: BrowserRow, origin: BrowserOrigin): PcView {
+  return {
+    device_id: s.pc_device_id,
+    name: origin.device,
+    platform: 'other',
+    paired_at: s.synced_at,
+    last_sync_at: s.synced_at,
+    connection: 'online',
+    away: false,
+    revoked: false,
   };
 }
 
@@ -373,6 +413,7 @@ function toQueueView(q: QueueResponse, proposed: number): QueueView {
     pc_device_id: s.pc_device_id,
     wait: waits.get(`${s.pc_device_id}/${s.session_id}`) ?? null,
   }));
+  for (const s of q.browser_sessions ?? []) items.push({ session: toSessionView(s), pc_device_id: s.pc_device_id, wait: null, browser: originOf(s) });
   return {
     server_time: now,
     backend: 'ok',
@@ -398,7 +439,12 @@ export async function getQueue(): Promise<QueueView> {
 export async function getSession(sessionId: Uuid): Promise<SessionDetailView | null> {
   const [q, key] = await Promise.all([fetchQueue(), localKey()]);
   const s = q.sessions.find((x) => x.session_id === sessionId);
-  if (!s) return null;
+  if (!s) {
+    const tab = q.browser_sessions?.find((x) => x.session_id === sessionId);
+    if (!tab) return null;
+    const origin = originOf(tab);
+    return { server_time: q.server_time, session: toSessionView(tab), pc: browserAsPc(tab, origin), wait: null, last_reply: null, browser: origin };
+  }
   const pcInfo = q.pcs.find((p) => p.device_id === s.pc_device_id);
   if (!pcInfo) return null;
   const now = q.server_time;
@@ -476,7 +522,9 @@ export async function sendReply(input: SendReplyInput, thisDeviceId: Uuid): Prom
     expires_at: issued + REPLY_LIFETIME_S,
   };
   const signed = await signEnvelope(envelope);
-  const res = await apiFetch<ReplyResponse>('POST', '/me/replies', { envelope: signed.envelope, signature: signed.signature });
+  const risky = input.action === 'permission_allow' && !!input.wait.detail.risk;
+  const proof = risky ? await riskyProof(envelope) : deviceProof();
+  const res = await apiFetch<ReplyResponse>('POST', '/me/replies', { envelope: signed.envelope, signature: signed.signature, ...(proof ? { proof } : {}) });
   invalidateQueue();
   rememberEcho(res.reply.reply_id, echoText(input.payload));
   return toReplyStatus(res.reply);
@@ -544,8 +592,8 @@ export async function postLooking(): Promise<void> {
  * POST /api/v1/me/sessions/:id/conversation: asks the session's PC for a page that ends before
  * turn `before` (null for the newest). The PC answers through the cloud a moment later.
  */
-export async function requestConversation(sessionId: Uuid, before: number | null): Promise<void> {
-  await apiFetch<{ requested_at: UnixSeconds; pc_device_id: Uuid }>('POST', `/me/sessions/${id(sessionId)}/conversation`, { before });
+export async function requestConversation(sessionId: Uuid, before: number | null): Promise<PageAsk> {
+  return apiFetch<PageAsk & { pc_device_id: Uuid }>('POST', `/me/sessions/${id(sessionId)}/conversation`, { before });
 }
 
 /**
@@ -560,18 +608,107 @@ export async function getConversation(sessionId: Uuid): Promise<ConversationView
   ]);
   const pages: OpenedPage[] = [];
   let unreadable = 0;
+  let refused = 0;
+  // Once this device holds the computer's keys, only what that computer signed is shown.
+  const pin = deviceId ? await readPcPin(res.pc_device_id).catch(() => null) : null;
   for (const p of res.pages) {
     try {
       if (!deviceId) throw new Error('no device');
-      const text = await openConversationSealed(p.sealed, deviceId, conversationContext({ session_id: sessionId, pc_device_id: res.pc_device_id, first: p.first, total: p.total }));
+      const context = conversationContext({ session_id: sessionId, pc_device_id: res.pc_device_id, first: p.first, total: p.total });
+      if (!(await fromThatPc(pin, 'conversation', context, p.sealed, p.signature))) {
+        refused++;
+        continue;
+      }
+      const text = await openConversationSealed(p.sealed, deviceId, context);
       const page: unknown = JSON.parse(text);
       if (!isConversationPage(page) || page.first !== p.first || page.total !== p.total) throw new Error('page does not match');
-      pages.push({ page, uploaded_at: p.uploaded_at });
+      pages.push({ page, uploaded_at: p.uploaded_at, ...(p.answers !== undefined ? { answers: p.answers } : {}) });
     } catch {
       unreadable++;
     }
   }
-  return { pc_device_id: res.pc_device_id, pages, pending: Boolean(res.pending), unreadable };
+  let made: ConversationView['made'] = null;
+  if (res.files && deviceId) {
+    try {
+      const context = madeListContext({ session_id: sessionId, pc_device_id: res.pc_device_id });
+      if (!(await fromThatPc(pin, 'made-list', context, res.files.sealed, res.files.signature))) {
+        refused++;
+        throw new Error('not signed by that computer');
+      }
+      const list: unknown = JSON.parse(await openConversationSealed(res.files.sealed, deviceId, context));
+      if (isMadeList(list)) made = { files: list.files, more: list.more, uploaded_at: res.files.uploaded_at };
+    } catch {
+      // Not sealed for this device, or altered: no files are shown.
+    }
+  }
+  return { pc_device_id: res.pc_device_id, pages, pending: Boolean(res.pending), unreadable, refused, made };
+}
+
+// ---------------------------------------------------------------------------
+// Files a session made (sealed on the PC; asked for by id, one at a time)
+// ---------------------------------------------------------------------------
+
+/** POST /api/v1/me/sessions/:id/files/:file_id: asks the session's PC for one file. */
+export async function requestFile(sessionId: Uuid, fileId: Uuid): Promise<void> {
+  await apiFetch<{ pc_device_id: Uuid }>('POST', `/me/sessions/${id(sessionId)}/files/${id(fileId)}`, {});
+}
+
+/** GET the same path: how much of the file has arrived. */
+export async function getFileStatus(sessionId: Uuid, fileId: Uuid): Promise<FileStatus> {
+  return apiFetch<FileStatus>('GET', `/me/sessions/${id(sessionId)}/files/${id(fileId)}`);
+}
+
+/** GET one sealed chunk. */
+export async function getFileChunk(sessionId: Uuid, fileId: Uuid, part: number): ReturnType<FileFetchDeps['chunk']> {
+  return apiFetch<Awaited<ReturnType<FileFetchDeps['chunk']>>>('GET', `/me/sessions/${id(sessionId)}/files/${id(fileId)}/chunks/${part}`);
+}
+
+/** Opens one sealed chunk with this device's reading key. */
+export async function openFileChunk(sealed: unknown, context: string): Promise<Uint8Array> {
+  const deviceId = await liveDeviceHere();
+  if (!deviceId) throw new Error('This device is not paired.');
+  return openConversationSealedBytes(sealed, deviceId, context);
+}
+
+// ---------------------------------------------------------------------------
+// A computer's keys, and adding files (signed here, sealed to the computer; the computer decides)
+// ---------------------------------------------------------------------------
+
+/** Where this device stands with a computer's published keys. */
+export async function pcTrustFor(pcDeviceId: Uuid, published: unknown): Promise<PcTrust> {
+  return pcTrust(published, await readPcPin(pcDeviceId).catch(() => null));
+}
+
+/** The person's answer to "Does this match the code on that computer?" */
+export async function answerPcCode(pcDeviceId: Uuid, trust: PcTrust, matches: boolean): Promise<void> {
+  if (trust.state === 'no_keys') return;
+  // With the lock on, saying a code matches takes one more fingerprint or face.
+  const check = matches ? await checkHeader('POST', '/me/lock/confirm', { kind: 'pc-code', pc_device_id: pcDeviceId, code: trust.code }) : undefined;
+  if (check) await apiFetch('POST', '/me/lock/confirm', { kind: 'pc-code', pc_device_id: pcDeviceId, code: trust.code }, check);
+  await writePcPin(pcDeviceId, { code: trust.code, keys: trust.keys, ...(matches ? {} : { declined: true as const }) });
+}
+
+/** Forgets an earlier answer, so the question is asked again. */
+export async function forgetPcCode(pcDeviceId: Uuid): Promise<void> {
+  await writePcPin(pcDeviceId, null);
+}
+
+/** What one send of added files calls. Throws when this device is not paired. */
+export async function dropCalls(): Promise<Pick<DropDeps, 'deviceId' | 'sign' | 'declare' | 'chunk' | 'get' | 'withdraw'>> {
+  const deviceId = await liveDeviceHere();
+  if (!deviceId) throw new ApiError('not_paired', 'This device is not paired. Pair it on the Devices page first.', 0);
+  return {
+    deviceId,
+    sign: async (drop) => {
+      const signed = await signFileDropHere(drop);
+      const proof = deviceProof();
+      return proof ? { ...signed, proof } : signed;
+    },
+    declare: (body) => apiFetch<DropResponse>('POST', '/me/drops', body),
+    chunk: (requestId, body) => apiFetch<DropResponse>('POST', `/me/drops/${id(requestId)}/chunks`, body),
+    get: (requestId) => apiFetch<DropResponse>('GET', `/me/drops/${id(requestId)}`),
+    withdraw: (requestId) => apiFetch<DropResponse>('DELETE', `/me/drops/${id(requestId)}`),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -656,7 +793,8 @@ export async function lookupPairCode(code: string): Promise<PairLookup> {
  * `name`, when given, is what the person wants the PC called instead of the name it sent.
  */
 export async function approvePairCode(code: string, name?: string): Promise<PcView> {
-  const r = await apiFetch<PairApprovedResponse>('POST', '/me/pair/approve', { code, confirm: true, ...(name !== undefined ? { name } : {}) });
+  const body = { code, confirm: true, ...(name !== undefined ? { name } : {}) };
+  const r = await apiFetch<PairApprovedResponse>('POST', '/me/pair/approve', body, await checkHeader('POST', '/me/pair/approve', body));
   invalidateQueue();
   // A PC that was just approved has not claimed its token or synced yet.
   return {
@@ -671,16 +809,26 @@ export async function approvePairCode(code: string, name?: string): Promise<PcVi
   };
 }
 
+/** Said when this browser has just been paired, so the lock can be offered. */
+export const PAIRED_EVENT = 'dashlamp-paired';
+
+function announcePaired(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PAIRED_EVENT));
+}
+
 /**
  * Creates this browser's signing key (non-extractable) and registers its public half:
  * POST /api/v1/me/devices { name, public_key_jwk }. Needs a recent sign-in.
  */
 export async function pairThisDevice(name: string, kind: 'phone' | 'tablet'): Promise<ThisDevice> {
   const key = await createDeviceKey();
-  const res = await apiFetch<DeviceRegisterResponse>('POST', '/me/devices', { name, public_key_jwk: key.public_key_jwk });
+  const body = { name, public_key_jwk: key.public_key_jwk };
+  const res = await apiFetch<DeviceRegisterResponse>('POST', '/me/devices', body, await checkHeader('POST', '/me/devices', body));
   invalidateQueue();
   rememberKind(res.device.device_id, kind);
   thisDeviceId = res.device.device_id;
+  await carryLockTo(res.device.device_id);
+  announcePaired();
   return {
     device_id: res.device.device_id,
     kind,
@@ -904,16 +1052,20 @@ export async function getRules(): Promise<RulesView> {
  */
 export async function saveRule(input: RuleInput): Promise<StandingRule> {
   if (input.rule_id) {
-    const r = await apiFetch<RuleResponse>('PATCH', `/me/rules/${id(input.rule_id)}`, { body: input.body, enabled: input.enabled });
+    const path = `/me/rules/${id(input.rule_id)}`;
+    const patch = { body: input.body, enabled: input.enabled };
+    const r = await apiFetch<RuleResponse>('PATCH', path, patch, await checkHeader('PATCH', path, patch));
     return toRule(r.rule);
   }
-  const r = await apiFetch<RuleResponse>('POST', '/me/rules', { project_slug: input.project_slug, body: input.body, enabled: input.enabled });
+  const body = { project_slug: input.project_slug, body: input.body, enabled: input.enabled };
+  const r = await apiFetch<RuleResponse>('POST', '/me/rules', body, await checkHeader('POST', '/me/rules', body));
   return toRule(r.rule);
 }
 
 /** DELETE /api/v1/me/rules/:id. Needs a recent sign-in. */
 export async function deleteRule(ruleId: Uuid): Promise<void> {
-  await apiFetch<{ rule_id: Uuid; deleted: true }>('DELETE', `/me/rules/${id(ruleId)}`);
+  const path = `/me/rules/${id(ruleId)}`;
+  await apiFetch<{ rule_id: Uuid; deleted: true }>('DELETE', path, undefined, await checkHeader('DELETE', path));
 }
 
 /** GET /api/v1/me/decisions (newest 200). */
@@ -993,4 +1145,91 @@ export async function checkTrust(): Promise<DevicesView> {
  */
 export async function deleteAllCloudData(): Promise<void> {
   throw new ApiError('not_available', 'Deleting all your data from here is not available yet. Nothing was deleted.');
+}
+
+// ---------------------------------------------------------------------------
+// Starting a session on a computer (signed on this device; the computer decides)
+// ---------------------------------------------------------------------------
+
+/** The computers, and the folders each has shared with this device. */
+export async function getStartView(): Promise<StartView> {
+  const [q, key] = await Promise.all([fetchQueue(), localKey()]);
+  const me = phoneForKey(q.phones, key);
+  const computers = q.pcs.filter((p) => !p.revoked).map((p) => ({ device_id: p.device_id, name: p.name, folders: null as StartView['computers'][number]['folders'] }));
+  if (!me || me.revoked) return { paired: false, computers };
+  // The computer seals its folder list for this device's reading key, so the key must be there first.
+  await ensureConversationKey();
+  const { folders } = await apiFetch<FoldersResponse>('GET', '/me/folders');
+  for (const c of computers) {
+    const list = folders.find((f) => f.pc_device_id === c.device_id);
+    if (!list) continue;
+    try {
+      const opened: unknown = JSON.parse(await openConversationSealed(list.sealed, me.device_id, folderListContext({ pc_device_id: c.device_id })));
+      if (isFolderList(opened)) c.folders = opened.folders.map((f) => ({ id: f.id, label: f.label }));
+    } catch {
+      // Sealed before this device was added: the computer sends a new one at its next check-in.
+    }
+  }
+  return { paired: true, computers };
+}
+
+/** Signs the request on this device and sends it to the computer. */
+export async function sendStart(input: { pc_device_id: Uuid; folder_id: Uuid; text: string }): Promise<StartResponse> {
+  const key = await localKey();
+  const me = phoneForKey((await fetchQueue()).phones, key);
+  if (!me || me.revoked) throw new ApiError('not_paired', 'This device is not paired. Pair it on the Devices page first.');
+  const issued = nowSeconds();
+  const pc = (await fetchQueue()).pcs.find((p) => p.device_id === input.pc_device_id);
+  const trust = await pcTrustFor(input.pc_device_id, pc?.keys);
+  if (trust.state === 'changed') throw new ApiError('pc_keys_changed', changedKeysWords(pc?.name ?? 'that computer'), 0);
+  const who = { request_id: uuid(), device_id: me.device_id, pc_device_id: input.pc_device_id, folder_id: input.folder_id };
+  // With the computer's keys confirmed, the words are sealed to it; otherwise they go as before.
+  const words =
+    trust.state === 'pinned'
+      ? { v: 2 as const, text: '', sealed_text: await sealFor([{ device_id: input.pc_device_id, reading_key_jwk: trust.keys.opening_jwk }], input.text, startTextContext(who)) }
+      : { v: 1 as const, text: input.text };
+  const signed = await signStartHere({ purpose: START_PURPOSE, ...who, ...words, issued_at: issued, expires_at: issued + START_LIFETIME_SECONDS });
+  const proof = deviceProof();
+  return apiFetch<StartResponse>('POST', '/me/starts', { start: signed.start, signature: signed.signature, ...(proof ? { proof } : {}) });
+}
+
+/** Who is asking which PC, for a request signed on this device. */
+async function askFrom(pcDeviceId: Uuid): Promise<{ request_id: Uuid; device_id: Uuid; pc_device_id: Uuid; v: 1; issued_at: number }> {
+  const key = await localKey();
+  const me = phoneForKey((await fetchQueue()).phones, key);
+  if (!me || me.revoked) throw new ApiError('not_paired', 'This device is not paired. Pair it on the Devices page first.');
+  return { v: 1, request_id: uuid(), device_id: me.device_id, pc_device_id: pcDeviceId, issued_at: nowSeconds() };
+}
+
+/** Asks a PC to end a session that was started from a device. */
+export async function askEndSession(pcDeviceId: Uuid, sessionId: Uuid): Promise<AskResponse> {
+  const who = await askFrom(pcDeviceId);
+  const signed = await signEndHere({ ...who, purpose: END_PURPOSE, session_id: sessionId, expires_at: who.issued_at + END_LIFETIME_SECONDS });
+  const proof = deviceProof();
+  return apiFetch<AskResponse>('POST', '/me/asks', { end: signed.end, signature: signed.signature, ...(proof ? { proof } : {}) });
+}
+
+/** Asks a PC to show its code on its own screen. */
+export async function askShowCode(pcDeviceId: Uuid): Promise<AskResponse> {
+  const who = await askFrom(pcDeviceId);
+  const signed = await signShowCodeHere({ ...who, purpose: SHOW_CODE_PURPOSE, expires_at: who.issued_at + SHOW_CODE_LIFETIME_SECONDS });
+  return apiFetch<AskResponse>('POST', '/me/asks', { show_code: signed.show_code, signature: signed.signature });
+}
+
+export async function getAsk(requestId: Uuid): Promise<AskResponse> {
+  const r = await apiFetch<AskResponse>('GET', `/me/asks/${id(requestId)}`);
+  if (r.status === 'done') invalidateQueue();
+  return r;
+}
+
+export async function getStart(requestId: Uuid): Promise<StartResponse> {
+  const r = await apiFetch<StartResponse>('GET', `/me/starts/${id(requestId)}`);
+  if (r.status === 'started') invalidateQueue();
+  return r;
+}
+
+export async function withdrawStart(requestId: Uuid): Promise<StartResponse> {
+  const r = await apiFetch<StartResponse>('DELETE', `/me/starts/${id(requestId)}`);
+  if (r.status === 'started') invalidateQueue();
+  return r;
 }

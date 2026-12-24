@@ -37,7 +37,8 @@ function stringLiterals(text: string): string[] {
 }
 
 const SQL_ALLOWED = (p: string) => p.startsWith('data/') || p === 'db/migrate.ts';
-const OWNER_SCOPED = ['data/devices.ts', 'data/sessions.ts', 'data/replies.ts', 'data/decisions.ts', 'data/push.ts', 'data/marks.ts', 'data/conversations.ts'];
+const OWNER_SCOPED = ['data/devices.ts', 'data/sessions.ts', 'data/replies.ts', 'data/decisions.ts', 'data/push.ts', 'data/marks.ts', 'data/conversations.ts', 'data/asks.ts',
+  'data/browser-tabs.ts', 'data/files.ts', 'data/starts.ts', 'data/drops.ts', 'data/locks.ts'];
 const NO_OWNER_BY_DESIGN: Record<string, string> = {
   'data/preauth.ts': 'runs before the owner is known: token lookup by hash, pairing lookup by code or poll secret',
   'data/maintenance.ts': 'time-based housekeeping across all owners (wipe expired payloads, purge old closed waits, clear old conversation pages)',
@@ -116,8 +117,19 @@ describe('the route table', () => {
     const routes = buildRouter().list().map((r) => `${r.method} ${r.pattern}`);
     expect(routes.sort()).toEqual(
       [
+        'GET /api/v1/me/lock',
+        'POST /api/v1/me/lock',
+        'POST /api/v1/me/lock/challenge',
+        'POST /api/v1/me/lock/unlock',
+        'POST /api/v1/me/lock/lock',
+        'POST /api/v1/me/lock/use',
+        'PUT /api/v1/me/lock/idle',
+        'POST /api/v1/me/lock/off',
+        'POST /api/v1/me/lock/reset',
+        'POST /api/v1/me/lock/confirm',
         'GET /api/health',
         'GET /api/health/db',
+        'POST /api/v1/sweep',
         'POST /api/v1/pair/start',
         'POST /api/v1/pair/claim',
         'GET /api/v1/mark/:key',
@@ -125,6 +137,7 @@ describe('the route table', () => {
         'GET /api/v1/pc/replies',
         'GET /api/v1/me/queue',
         'POST /api/v1/me/looking',
+        'POST /api/v1/me/browser-tabs',
         'POST /api/v1/me/replies',
         'GET /api/v1/me/replies/:id',
         'POST /api/v1/me/devices',
@@ -154,6 +167,27 @@ describe('the route table', () => {
         'POST /api/v1/me/sessions/:session_id/conversation',
         'GET /api/v1/me/sessions/:session_id/conversation',
         'POST /api/v1/pc/conversation',
+        'POST /api/v1/pc/made-list',
+        'POST /api/v1/pc/file-chunk',
+        'POST /api/v1/pc/starts',
+        'POST /api/v1/pc/folders',
+        'GET /api/v1/me/folders',
+        'POST /api/v1/me/asks',
+        'GET /api/v1/me/asks/:id',
+        'POST /api/v1/me/starts',
+        'GET /api/v1/me/starts/:id',
+        'DELETE /api/v1/me/starts/:id',
+        'POST /api/v1/me/sessions/:session_id/files/:file_id',
+        'GET /api/v1/me/sessions/:session_id/files/:file_id',
+        'GET /api/v1/me/sessions/:session_id/files/:file_id/chunks/:part',
+        'POST /api/v1/pc/keys',
+        'GET /api/v1/pc/drops/:id',
+        'GET /api/v1/pc/drops/:id/chunks/:file/:part',
+        'POST /api/v1/pc/drops/:id/done',
+        'POST /api/v1/me/drops',
+        'POST /api/v1/me/drops/:id/chunks',
+        'GET /api/v1/me/drops/:id',
+        'DELETE /api/v1/me/drops/:id',
         'POST /api/mcp',
       ].sort(),
     );
@@ -180,7 +214,7 @@ describe('nothing can carry a command to a PC (security invariant 1)', () => {
     const h = await harness();
     const t = await tenant(h, 'dana');
     const sync = await h.sync(t.pc, { sessions: [t.stopSession, t.permSession], waits: [t.stopWait, t.permWait] });
-    expect(Object.keys(sync.body).sort()).toEqual(['conversation_requests', 'events', 'looking_for_seconds', 'mark', 'mark_key', 'ok', 'pc_device_id', 'phones', 'read_marks', 'replies', 'rules', 'server_time']);
+    expect(Object.keys(sync.body).sort()).toEqual(['conversation_requests', 'events', 'file_requests', 'looking_for_seconds', 'mark', 'mark_key', 'ok', 'pc_device_id', 'phones', 'read_marks', 'replies', 'rules', 'server_time']);
     // Conversation requests name a session and a turn number; the page itself goes the other way, sealed.
     expect(sync.body.conversation_requests).toEqual([]);
     // The change counter (added December 20, 2026, so the PC can stop asking the database "anything

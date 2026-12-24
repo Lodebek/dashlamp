@@ -7,6 +7,7 @@
  * Pure text in, plain objects out: the PC program reads the file and seals the result for the
  * person's own devices (see seal.ts), so none of this text is readable by the cloud.
  */
+import { START_FRAME_RE } from './start.js';
 import { canonicalJson } from './canonical.js';
 import { utf8 } from './encoding.js';
 import { PRODUCT } from './types.js';
@@ -217,6 +218,12 @@ export class ConversationReader {
         const remote = REMOTE_REPLY_RE.exec(b['text']);
         if (remote && remote[2]?.trim()) {
           this.out.push({ who: 'you', text: cut(remote[2].trim()), at, via: remote[1]!.trim() });
+          continue;
+        }
+        // The first words of a session started from a device: shown as that person's words, not the framing line.
+        const started = START_FRAME_RE.exec(b['text']);
+        if (started && started[2]?.trim()) {
+          this.out.push({ who: 'you', text: cut(started[2].trim()), at, via: started[1]!.trim() });
           continue;
         }
         const t = typed_ ? typedText(b['text']) : '';

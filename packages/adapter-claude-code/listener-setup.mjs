@@ -58,7 +58,13 @@ function compileWindows(src, dir, env) {
   fs.renameSync(tmp, exe);
   // Older builds that no session is using any more.
   for (const f of fs.readdirSync(dir)) {
-    if (/^dashlamp-listener-[0-9a-f]{12}\.exe$/.test(f) && path.join(dir, f) !== exe) fs.rmSync(path.join(dir, f), { force: true });
+    if (/^dashlamp-listener-[0-9a-f]{12}\.exe$/.test(f) && path.join(dir, f) !== exe) {
+      try {
+        fs.rmSync(path.join(dir, f), { force: true });
+      } catch {
+        /* a session is still running it (Windows refuses); it goes on a later install */
+      }
+    }
   }
   return { ok: true, exe };
 }

@@ -3,7 +3,7 @@
  * Chrome in packages/e2e/test/notifications.test.ts; this covers the cases a browser cannot be
  * made to produce on demand (a push that is not JSON, a hostile URL, a window that cannot be moved).
  *
- * The rules: a fetch listener that never answers, and no cache; every push that is not a "clear" shows a notification
+ * The rules: a fetch listener that answers only the share request, and no cache; every push that is not a "clear" shows a notification
  * (Safari revokes a subscription for pushes that show nothing); a clear closes only its own tag;
  * a tap opens only this app's session pages.
  */
@@ -80,7 +80,7 @@ function worker(windows: FakeWindow[] = [], navigator: unknown = undefined, fetc
     calls.fetches.push({ url, init });
     return fetchImpl(url, init);
   };
-  vm.runInNewContext(SOURCE, { self, URL, console, fetch: fakeFetch, TextEncoder, btoa, Number, JSON });
+  vm.runInNewContext(SOURCE, { self, URL, console, fetch: fakeFetch, TextEncoder, btoa, Number, JSON, Response, Set, encodeURIComponent });
   const fire = async (type: string, event: Record<string, unknown>) => {
     let wait: Promise<unknown> = Promise.resolve();
     listeners.get(type)!({ ...event, waitUntil: (p: Promise<unknown>) => (wait = p) });
@@ -101,11 +101,26 @@ function worker(windows: FakeWindow[] = [], navigator: unknown = undefined, fetc
 const wait = { v: 1, type: 'wait', session_id: SID, title: 'DashLamp', body: 'Fix the login page is asking a question', url: `/app/session/${SID}`, tag: `session-${SID}` };
 
 describe('the notifications worker', () => {
-  it('handles push, notificationclick and pushsubscriptionchange, and never answers a request and has no cache', () => {
+  it('handles push, notificationclick and pushsubscriptionchange, and answers only the share request and has no cache', async () => {
     const w = worker();
     expect([...w.listeners.keys()].sort()).toEqual(['activate', 'fetch', 'install', 'notificationclick', 'push', 'pushsubscriptionchange']);
     expect(SOURCE).not.toMatch(/\bcaches\b/);
-    expect(SOURCE).not.toMatch(/respondWith/);
+    expect(SOURCE.match(/respondWith/g)).toHaveLength(1);
+    const ask = async (method: string, url: string, form: Record<string, string> = {}) => {
+      let answer: Promise<Response> | undefined;
+      w.listeners.get('fetch')!({
+        request: { method, url, formData: async () => ({ get: (k: string) => form[k] ?? null }) },
+        respondWith: (r: Promise<Response>) => (answer = r),
+      });
+      return answer ? (await answer).headers.get('location') : null;
+    };
+    for (const [method, url] of [['GET', `${ORIGIN}/app/share`], ['GET', `${ORIGIN}/app`], ['POST', `${ORIGIN}/api/v1/me/replies`], ['POST', 'https://elsewhere.example/app/share']] as const) {
+      expect(await ask(method, url)).toBeNull();
+    }
+    expect(await ask('POST', `${ORIGIN}/app/share`, { title: 'A note', text: 'Fix the & link', url: 'https://x.example/?a=1' })).toBe(
+      `${ORIGIN}/app/new#shared=${encodeURIComponent('A note\nFix the & link\nhttps://x.example/?a=1')}`,
+    );
+    expect(await ask('POST', `${ORIGIN}/app/share`)).toBe(`${ORIGIN}/app/new`);
     // The one network call is "Mark read" on a result notification, and nothing else calls fetch.
     expect(SOURCE.match(/\bfetch\s*\(/g)).toHaveLength(1);
   });

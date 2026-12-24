@@ -57,6 +57,14 @@ export const REASONS: Record<RefusalReason, ReasonText> = {
     what: 'its time window was not valid.',
     next: "Check this phone's date and time, then send again.",
   },
+  not_unlocked: {
+    what: 'your PC had no recent fingerprint or face unlock from this device.',
+    next: 'Close the app, open it and unlock, then send again.',
+  },
+  not_confirmed: {
+    what: 'this step is high-risk and it did not carry your fingerprint or face for it.',
+    next: 'Allow it again and confirm when asked.',
+  },
   wrong_pc: {
     what: 'it was addressed to a different PC.',
     next: 'Open the session again and resend.',

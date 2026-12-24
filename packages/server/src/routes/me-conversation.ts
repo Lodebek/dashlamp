@@ -9,11 +9,12 @@
  * next sync (src/routes/pc.ts), so a PC that is off or asleep simply leaves it unanswered, and the
  * answer to GET says it is still pending until the request goes stale.
  */
-import { CONVERSATION_PAGE_KEEP_SECONDS, CONVERSATION_REQUEST_SECONDS } from '@dashlamp/core';
+import { CONVERSATION_PAGE_KEEP_SECONDS, CONVERSATION_REQUEST_SECONDS, FILE_KEEP_SECONDS } from '@dashlamp/core';
 import type { ConversationAskResponse, ConversationReadResponse } from '../api-types.js';
 import { requireUser } from '../auth/guards.js';
 import type { Ctx } from '../context.js';
 import { listConversation, livePcOfSession, saveConversationRequest } from '../data/conversations.js';
+import { getMadeList } from '../data/files.js';
 import { readJsonBody } from '../http/body.js';
 import { badRequest, notFound } from '../http/errors.js';
 import { ok } from '../http/respond.js';
@@ -41,7 +42,7 @@ export async function meConversationAsk(ctx: Ctx): Promise<Response> {
   const pcId = await livePcOfSession(user.userId, svc.db, sessionId);
   if (!pcId) throw noSession();
   const saved = await saveConversationRequest(user.userId, svc.db, { pcId, sessionId, before, now: ctx.now() });
-  const res: ConversationAskResponse = { requested_at: saved.requested_at, pc_device_id: pcId };
+  const res: ConversationAskResponse = { requested_at: saved.requested_at, request: saved.seq, pc_device_id: pcId };
   return ok(res);
 }
 
@@ -57,6 +58,7 @@ export async function meConversationRead(ctx: Ctx): Promise<Response> {
     keepSeconds: CONVERSATION_PAGE_KEEP_SECONDS,
     requestSeconds: CONVERSATION_REQUEST_SECONDS,
   });
-  const res: ConversationReadResponse = { pc_device_id: pcId, pages, pending };
+  const files = await getMadeList(user.userId, svc.db, sessionId, { now: ctx.now(), keepSeconds: FILE_KEEP_SECONDS });
+  const res: ConversationReadResponse = { pc_device_id: pcId, pages, pending, files };
   return ok(res);
 }

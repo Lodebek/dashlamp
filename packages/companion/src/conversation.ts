@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
-import type { ConversationRequest, ConversationUpload, PhoneDevicePublic } from '@dashlamp/core';
+import { pcSignedText, type ConversationRequest, type ConversationUpload, type PhoneDevicePublic } from '@dashlamp/core';
 import * as C from './core.js';
 import type { Logger } from './log.js';
 import type { SessionRecord, TrustStore } from './stores.js';
@@ -102,6 +102,8 @@ export interface AnswerInput {
   trust: TrustStore;
   pcDeviceId: string;
   upload: (page: ConversationUpload) => Promise<void>;
+  /** Signs the page with this PC's key (pckeys.ts). */
+  sign?: (text: string) => Promise<string>;
   log: Logger;
   /** false: say nothing when skipping (the same request was already reported). */
   logSkips?: boolean;
@@ -124,12 +126,10 @@ export async function answerRequest(a: AnswerInput): Promise<'sent' | 'skipped'>
   const turns = await readTurns(a.session.transcript_path);
   if (!turns) return skip('transcript_unreadable');
   const page = C.conversationPage(turns, a.request.before ?? undefined);
-  const sealed = await C.sealFor(
-    readers,
-    JSON.stringify(page),
-    C.conversationContext({ session_id: a.request.session_id, pc_device_id: a.pcDeviceId, first: page.first, total: page.total }),
-  );
-  await a.upload({ session_id: a.request.session_id, first: page.first, total: page.total, sealed });
+  const context = C.conversationContext({ session_id: a.request.session_id, pc_device_id: a.pcDeviceId, first: page.first, total: page.total });
+  const sealed = await C.sealFor(readers, JSON.stringify(page), context);
+  const signature = a.sign ? await a.sign(pcSignedText('conversation', context, sealed)) : undefined;
+  await a.upload({ session_id: a.request.session_id, first: page.first, total: page.total, sealed, ...(signature ? { signature } : {}), ...(a.request.seq !== undefined ? { answers: a.request.seq } : {}) });
   a.log.info('conversation_sent', { session_id: a.request.session_id, readers: readers.length, turns: page.turns.length });
   return 'sent';
 }
@@ -141,5 +141,6 @@ export function readRequest(v: unknown): ConversationRequest | null {
   if (!C.isUuid(o.session_id) || typeof o.requested_at !== 'number' || !Number.isFinite(o.requested_at)) return null;
   const before = o.before;
   if (before !== null && before !== undefined && !(typeof before === 'number' && Number.isInteger(before) && before >= 0)) return null;
-  return { session_id: o.session_id, before: before ?? null, requested_at: o.requested_at };
+  const seq = typeof o.seq === 'number' && Number.isSafeInteger(o.seq) && o.seq >= 0 ? { seq: o.seq } : {};
+  return { session_id: o.session_id, before: before ?? null, requested_at: o.requested_at, ...seq };
 }

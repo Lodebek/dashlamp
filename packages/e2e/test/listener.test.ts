@@ -39,7 +39,7 @@ const stop = (m: Made, last: string): Promise<unknown> =>
 /** Starts the real listener for a session, as the agent would, and waits for it to register. */
 async function arm(m: Made): Promise<{ done: Promise<{ code: number | null; stderr: string }> }> {
   const l = prepareListener({ home: s.home, sourceDir: listenerSourceDir(), platform: process.platform, node: process.execPath, env: process.env });
-  const child = spawn(l.command, l.args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+  const child = spawn(l.command, l.args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: '1' } });
   children.push(child);
   let stderr = '';
   child.stderr!.on('data', (d) => (stderr += String(d)));
@@ -59,7 +59,7 @@ async function send(message: string): Promise<void> {
 const shows = (words: string): Promise<unknown> => until(async () => (await text(s.page)).includes(words), `the page to say "${words}"`, 60_000);
 
 /** The delivery card, or the line that replaces it once the session offers something new. */
-const delivered = (): Promise<unknown> => until(async () => /delivered at/i.test(await text(s.page)), 'the page to say it was delivered', 60_000);
+const delivered = (): Promise<unknown> => until(async () => /delivered \d/i.test(await text(s.page)), 'the page to say it was delivered', 60_000);
 
 describe.skipIf(!ON)('a session with a standing listener', () => {
   beforeAll(async () => {
@@ -102,8 +102,9 @@ describe.skipIf(!ON)('a session with a standing listener', () => {
     await hookCall(s.home, 'UserPromptSubmit', { ...m.common, permission_mode: 'auto', hook_event_name: 'UserPromptSubmit', prompt: 'BUSY-L3 a long made-up job' }).done;
     await s.page.goto(`${WEB}/app`);
     await openSession(s.page, 'BUSY-L3');
-    await shows('Queued: sends when it stops');
+    await s.page.getByPlaceholder('Send a message (goes when it stops)').waitFor({ timeout: 60_000 });
     await send('When you finish, check the made-up totals.');
+    await shows('Queued: sends when it stops');
     let taken = false;
     void l.done.then(() => (taken = true));
     await new Promise((r) => setTimeout(r, 5000));
@@ -113,14 +114,13 @@ describe.skipIf(!ON)('a session with a standing listener', () => {
     await delivered();
   });
 
-  it('with no listener there is one "Answer on" line with its reasons, and no composer', async () => {
+  it('with no listener ever, the one reason is that DashLamp needs updating, and there is no composer', async () => {
     await idleSession('GONE-L4');
     await s.page.goto(`${WEB}/app`);
     await openSession(s.page, 'GONE-L4');
-    await s.page.locator('section[aria-labelledby="answer-h"]').getByText('Answer on E2E PC').waitFor({ timeout: 60_000 });
+    await s.page.locator('section[aria-labelledby="answer-h"]').getByText('DashLamp on E2E PC needs updating for this session.').waitFor({ timeout: 90_000 });
     expect(await s.page.getByRole('textbox').count()).toBe(0);
-    await s.page.getByRole('button', { name: 'Why?' }).click();
-    expect(await s.page.getByRole('dialog').innerText()).toContain('its window was closed');
+    expect(await s.page.getByRole('button', { name: 'Why?' }).count()).toBe(0);
   });
 
   it('the one-hour Stop hook of an earlier installation still takes an answer', async () => {

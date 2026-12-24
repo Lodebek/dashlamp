@@ -17,6 +17,7 @@
 import { canonicalJson } from './canonical.js';
 import { base64url, randomBytes, utf8 } from './encoding.js';
 import { parsePublicJwk } from './keys.js';
+import { FILE_CHUNK_BYTES } from './made.js';
 import { PRODUCT, type PublicKeyJwk } from './types.js';
 import { isPlainObject } from './util.js';
 
@@ -95,12 +96,20 @@ async function wrapKeyFor(privateKey: CryptoKey, publicKey: CryptoKey, deviceId:
   );
 }
 
+/** The longest sealed chunk of a file, in base64url characters (FILE_CHUNK_BYTES plus the tag). */
+export const MAX_SEALED_CHUNK_CT_CHARS = Math.ceil(((FILE_CHUNK_BYTES + 16) * 4) / 3);
+
 /**
  * Seals `plaintext` for the given devices. `context` says what the text is (which session, which
  * position); the same string must be given to openSealed. Throws a TypeError for no recipients,
  * too many, a repeated device or an invalid key.
  */
 export async function sealFor(recipients: readonly SealRecipient[], plaintext: string, context: string): Promise<Sealed> {
+  return sealBytesFor(recipients, utf8(plaintext), context);
+}
+
+/** The same for raw bytes (one chunk of a file); open with openSealedBytes. */
+export async function sealBytesFor(recipients: readonly SealRecipient[], plaintext: Uint8Array, context: string): Promise<Sealed> {
   if (!recipients.length) throw new TypeError('sealFor: nobody to seal for');
   if (recipients.length > MAX_SEAL_RECIPIENTS) throw new TypeError('sealFor: too many recipients');
   if (new Set(recipients.map((r) => r.device_id)).size !== recipients.length) throw new TypeError('sealFor: a device is listed twice');
@@ -108,7 +117,7 @@ export async function sealFor(recipients: readonly SealRecipient[], plaintext: s
   const contentBytes = randomBytes(KEY_BYTES);
   const contentKey = await crypto.subtle.importKey('raw', contentBytes, AES_GCM_256, false, ['encrypt']);
   const iv = randomBytes(IV_BYTES);
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, contentKey, utf8(plaintext)));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, contentKey, plaintext as Uint8Array<ArrayBuffer>));
   const eph = await crypto.subtle.generateKey(ECDH_P256, false, ['deriveBits']);
   const to: Sealed['to'] = [];
   for (const r of recipients) {
@@ -136,12 +145,21 @@ function bytesOf(x: unknown, length: number | null): Uint8Array<ArrayBuffer> | n
 
 /** True when `x` has exactly the shape of a sealed text, within the size limits. Does not decrypt. */
 export function validateSealedShape(x: unknown): x is Sealed {
+  return sealedShape(x, MAX_SEALED_CT_CHARS);
+}
+
+/** The same for a sealed chunk of a file, which may be longer than a sealed text. */
+export function validateSealedChunkShape(x: unknown): x is Sealed {
+  return sealedShape(x, MAX_SEALED_CHUNK_CT_CHARS);
+}
+
+function sealedShape(x: unknown, maxCt: number): x is Sealed {
   if (!isPlainObject(x)) return false;
   if (Object.keys(x).sort().join() !== 'ct,epk,iv,to,v') return false;
   if (x['v'] !== SEAL_VERSION || !parsePublicJwk(x['epk'])) return false;
   if (!bytesOf(x['iv'], IV_BYTES)) return false;
   const ct = x['ct'];
-  if (typeof ct !== 'string' || ct.length > MAX_SEALED_CT_CHARS || !bytesOf(ct, null)) return false;
+  if (typeof ct !== 'string' || ct.length > maxCt || !bytesOf(ct, null)) return false;
   const to = x['to'];
   if (!Array.isArray(to) || !to.length || to.length > MAX_SEAL_RECIPIENTS) return false;
   const seen = new Set<string>();
@@ -161,6 +179,21 @@ export function validateSealedShape(x: unknown): x is Sealed {
  */
 export async function openSealed(sealed: unknown, deviceId: string, privateKey: CryptoKey, context: string): Promise<string> {
   if (!validateSealedShape(sealed)) throw new Error('openSealed: not a sealed text');
+  const plain = await openBytes(sealed, deviceId, privateKey, context);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(plain);
+  } catch {
+    throw new Error('openSealed: could not open it (wrong device, wrong context, or altered)');
+  }
+}
+
+/** Opens a sealed chunk of a file. Throws as openSealed does. */
+export async function openSealedBytes(sealed: unknown, deviceId: string, privateKey: CryptoKey, context: string): Promise<Uint8Array<ArrayBuffer>> {
+  if (!validateSealedChunkShape(sealed)) throw new Error('openSealed: not a sealed chunk');
+  return new Uint8Array(await openBytes(sealed, deviceId, privateKey, context));
+}
+
+async function openBytes(sealed: Sealed, deviceId: string, privateKey: CryptoKey, context: string): Promise<ArrayBuffer> {
   const mine = sealed.to.find((t) => t.device_id === deviceId);
   if (!mine) throw new Error('openSealed: not sealed for this device');
   const aad = utf8(context);
@@ -169,8 +202,7 @@ export async function openSealed(sealed: unknown, deviceId: string, privateKey: 
     const wrapKey = await wrapKeyFor(privateKey, epk, deviceId, 'decrypt');
     const contentBytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64url.decode(mine.iv), additionalData: aad }, wrapKey, base64url.decode(mine.key));
     const contentKey = await crypto.subtle.importKey('raw', contentBytes, AES_GCM_256, false, ['decrypt']);
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64url.decode(sealed.iv), additionalData: aad }, contentKey, base64url.decode(sealed.ct));
-    return new TextDecoder('utf-8', { fatal: true }).decode(plain);
+    return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64url.decode(sealed.iv), additionalData: aad }, contentKey, base64url.decode(sealed.ct));
   } catch {
     throw new Error('openSealed: could not open it (wrong device, wrong context, or altered)');
   }

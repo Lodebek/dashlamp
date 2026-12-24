@@ -10,16 +10,24 @@
  */
 import type { AuthProvider } from './auth/types.js';
 import { makeLimiters, resolveConfig, silentLogger, type Ctx, type Logger, type ServerConfig, type Services } from './context.js';
-import { deleteStaleConversations, deleteStalePairings, purgeOldClosedWaits, wipeExpiredReplies } from './data/maintenance.js';
+import { deleteStaleBrowserTabs, deleteStaleAsks, deleteStaleConversations, deleteStaleDrops, deleteStaleFiles, deleteStalePairings, deleteStaleStarts, deleteStaleLockNonces, purgeOldClosedWaits, wipeExpiredReplies } from './data/maintenance.js';
 import type { Db } from './db/types.js';
 import { ApiFailure, internalError } from './http/errors.js';
 import { errorResponse } from './http/respond.js';
 import { Router } from './http/router.js';
-import { health, healthDb } from './routes/health.js';
+import { health, healthDb, sweep } from './routes/health.js';
 import { mcpEndpoint } from './routes/mcp.js';
 import { meConversationAsk, meConversationRead } from './routes/me-conversation.js';
+import { meFileAsk, meFileChunk, meFileStatus } from './routes/me-files.js';
+import { pcFileChunk, pcMadeList } from './routes/pc-files.js';
+import { meAskGet, meAskPost } from './routes/me-asks.js';
+import { meFolders, meStartGet, meStartPost, meStartWithdraw } from './routes/me-starts.js';
+import { pcFolders } from './routes/pc-folders.js';
+import { meDropChunk, meDropGet, meDropPost, meDropWithdraw } from './routes/me-drops.js';
+import { pcDropChunk, pcDropDone, pcDropGet, pcKeys } from './routes/pc-drops.js';
 import { meDeviceRegister, meDeviceRename, meDeviceRevoke, meReadingKeyPut, meTokenCreate, meTokenRevoke, meTokensList } from './routes/me-devices.js';
 import { meNotifications, meNotificationsSubscribe, meNotificationsTest, meNotificationsUnsubscribe, meNotifyPrefs, meNotifyPrefsPut } from './routes/me-notifications.js';
+import { meBrowserTabs } from './routes/me-browser-tabs.js';
 import { meMarkAllRead, meSessionMark } from './routes/me-marks.js';
 import { meQueue, meReplyGet, meReplyPost } from './routes/me-queue.js';
 import { preparePush } from './push/notify.js';
@@ -32,9 +40,10 @@ import {
   meRuleUpdate,
 } from './routes/me-rules.js';
 import { pairApprove, pairClaim, pairStart } from './routes/pairing.js';
-import { pcConversationUpload, pcReplies, pcSync } from './routes/pc.js';
+import { pcConversationUpload, pcReplies, pcSync, pcStarts } from './routes/pc.js';
 import { markGet } from './routes/mark.js';
 import { meLooking } from './routes/me-looking.js';
+import { meLockChallenge, meLockConfirm, meLockGet, meLockIdle, meLockLock, meLockOff, meLockOn, meLockReset, meLockUnlock, meLockUse } from './routes/me-lock.js';
 import { readMark } from './data/marks.js';
 import { clientMark, ownerFromMarkKey } from './mark-key.js';
 
@@ -77,16 +86,37 @@ export function buildRouter(): Router<Handler> {
       // No auth
       .add('GET', '/api/health', health)
       .add('GET', '/api/health/db', healthDb)
+      .add('POST', '/api/v1/sweep', sweep)
       .add('POST', '/api/v1/pair/start', pairStart)
       .add('POST', '/api/v1/pair/claim', pairClaim)
       .add('GET', '/api/v1/mark/:key', markGet)
       // PC token
       .add('POST', '/api/v1/pc/sync', pcSync)
       .add('GET', '/api/v1/pc/replies', pcReplies)
+      .add('POST', '/api/v1/pc/starts', pcStarts)
       .add('POST', '/api/v1/pc/conversation', pcConversationUpload)
+      .add('POST', '/api/v1/pc/made-list', pcMadeList)
+      .add('POST', '/api/v1/pc/file-chunk', pcFileChunk)
+      .add('POST', '/api/v1/pc/folders', pcFolders)
+      .add('POST', '/api/v1/pc/keys', pcKeys)
+      .add('GET', '/api/v1/pc/drops/:id', pcDropGet)
+      .add('GET', '/api/v1/pc/drops/:id/chunks/:file/:part', pcDropChunk)
+      .add('POST', '/api/v1/pc/drops/:id/done', pcDropDone)
       // Signed-in person
       .add('GET', '/api/v1/me/queue', meQueue)
+      // The fingerprint or face lock: the unlock exchange is all a locked device is answered.
+      .add('GET', '/api/v1/me/lock', meLockGet)
+      .add('POST', '/api/v1/me/lock', meLockOn)
+      .add('POST', '/api/v1/me/lock/challenge', meLockChallenge)
+      .add('POST', '/api/v1/me/lock/unlock', meLockUnlock)
+      .add('POST', '/api/v1/me/lock/lock', meLockLock)
+      .add('POST', '/api/v1/me/lock/use', meLockUse)
+      .add('PUT', '/api/v1/me/lock/idle', meLockIdle)
+      .add('POST', '/api/v1/me/lock/off', meLockOff)
+      .add('POST', '/api/v1/me/lock/reset', meLockReset)
+      .add('POST', '/api/v1/me/lock/confirm', meLockConfirm)
       .add('POST', '/api/v1/me/looking', meLooking)
+      .add('POST', '/api/v1/me/browser-tabs', meBrowserTabs)
       .add('POST', '/api/v1/me/replies', meReplyPost)
       .add('GET', '/api/v1/me/replies/:id', meReplyGet)
       .add('POST', '/api/v1/me/devices', meDeviceRegister)
@@ -115,6 +145,19 @@ export function buildRouter(): Router<Handler> {
       .add('POST', '/api/v1/me/marks/read-all', meMarkAllRead)
       .add('POST', '/api/v1/me/sessions/:session_id/conversation', meConversationAsk)
       .add('GET', '/api/v1/me/sessions/:session_id/conversation', meConversationRead)
+      .add('POST', '/api/v1/me/sessions/:session_id/files/:file_id', meFileAsk)
+      .add('GET', '/api/v1/me/sessions/:session_id/files/:file_id', meFileStatus)
+      .add('GET', '/api/v1/me/sessions/:session_id/files/:file_id/chunks/:part', meFileChunk)
+      .add('GET', '/api/v1/me/folders', meFolders)
+      .add('POST', '/api/v1/me/asks', meAskPost)
+      .add('GET', '/api/v1/me/asks/:id', meAskGet)
+      .add('POST', '/api/v1/me/starts', meStartPost)
+      .add('GET', '/api/v1/me/starts/:id', meStartGet)
+      .add('DELETE', '/api/v1/me/starts/:id', meStartWithdraw)
+      .add('POST', '/api/v1/me/drops', meDropPost)
+      .add('POST', '/api/v1/me/drops/:id/chunks', meDropChunk)
+      .add('GET', '/api/v1/me/drops/:id', meDropGet)
+      .add('DELETE', '/api/v1/me/drops/:id', meDropWithdraw)
       // MCP token
       .add('POST', '/api/mcp', mcpEndpoint)
   );
@@ -137,7 +180,7 @@ export function createApi(deps: ApiDeps): Api {
   const clock = deps.clock ?? Date.now;
   const log = deps.log ?? silentLogger;
   const push = preparePush(deps.config.push, () => Math.floor(clock() / 1000), log);
-  const svc: Services = { db: deps.db, auth: deps.auth, config, clock, log, limits: makeLimiters(config, clock), trigram: null, push };
+  const svc: Services = { db: deps.db, auth: deps.auth, config, clock, log, limits: makeLimiters(config, clock), trigram: null, ping: null, push };
   const router = buildRouter();
   let lastMaintenance = Number.NEGATIVE_INFINITY;
 
@@ -150,6 +193,12 @@ export function createApi(deps: ApiDeps): Api {
       await purgeOldClosedWaits(svc.db, nowSec);
       await deleteStalePairings(svc.db, nowSec);
       await deleteStaleConversations(svc.db, nowSec);
+      await deleteStaleFiles(svc.db, nowSec);
+      await deleteStaleDrops(svc.db, nowSec);
+      await deleteStaleStarts(svc.db, nowSec);
+      await deleteStaleAsks(svc.db, nowSec);
+      await deleteStaleLockNonces(svc.db, nowSec);
+      await deleteStaleBrowserTabs(svc.db, nowSec);
     } catch (err) {
       log.warn('maintenance failed', describe(err));
     }
@@ -211,8 +260,9 @@ export function createApi(deps: ApiDeps): Api {
     try {
       const response = await match.route.handler(ctx);
       // Housekeeping rides only on successful requests, so junk and forged tokens never cause a
-      // query, and never on the health routes (one is database-free, the other is one query).
-      const quiet = match.route.pattern.startsWith('/api/health') || match.route.pattern.startsWith('/api/v1/mark/');
+      // query, and never on the health or keep-alive routes (at most one query each).
+      const quiet =
+        match.route.pattern.startsWith('/api/health') || match.route.pattern.startsWith('/api/v1/mark/') || match.route.pattern === '/api/v1/sweep';
       if (response.status < 400 && !quiet) await maybeMaintain(ctx.now());
       if (response.status < 400 && ctx.owner !== null) await healMark(ctx.owner, request);
       return response;

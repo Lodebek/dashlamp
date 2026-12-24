@@ -9,9 +9,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright-core';
 import { installHooks } from '../../adapter-claude-code/install.mjs';
 import { sleep, until } from './claude.js';
+import { REAL_WINDOW } from './confirm-window.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const CLI = path.join(ROOT, 'packages/companion/dist/cli.js');
@@ -26,6 +27,11 @@ export interface Stack {
   browser: Browser;
   context: BrowserContext;
   page: Page;
+  /**
+   * The page's virtual WebAuthn world. Every page of the run has one, with no authenticator until a
+   * scenario adds it, so a run can never raise a real Windows Hello window on this computer.
+   */
+  webauthn(page: Page): Promise<CDPSession>;
   /** A new scratch project with DashLamp's hooks installed, as `dashlamp install-hooks` writes them. */
   project(name: string): string;
   cli(...args: string[]): string;
@@ -33,6 +39,10 @@ export interface Stack {
   /** `confirmWindow` lets the PC show its real "Is this device yours?" window; off unless a scenario asks. */
   startCompanion(opts?: { confirmWindow?: boolean }): Promise<void>;
   stop(): Promise<void>;
+  /** The API's database folder when the run asked for one on disk, else null. */
+  dataDir: string | null;
+  /** Stops the API, so a scenario can open its database folder and look inside. */
+  stopApi(): Promise<void>;
   /** What the API, the web app and the companion printed, as it arrived. */
   logs: readonly string[];
 }
@@ -42,6 +52,8 @@ export interface StackOptions {
   apiArgs?: string[];
   /** Extra command-line arguments for Chrome. */
   browserArgs?: string[];
+  /** Keep the throwaway database on disk (in the run's temporary folder) instead of in memory. */
+  databaseOnDisk?: boolean;
 }
 
 async function answers(url: string): Promise<boolean> {
@@ -83,11 +95,12 @@ export async function startStack(opts: StackOptions = {}): Promise<Stack> {
   // folder (the owner's own sessions), so it is pointed at an empty folder of its own.
   const amberlightDir = path.join(tmp, 'amberlight-status');
   fs.mkdirSync(amberlightDir);
-  const env = { ...process.env, DASHLAMP_HOME: home, DASHLAMP_PIPE: '', DASHLAMP_AMBERLIGHT_DIRS: amberlightDir };
+  const env = { ...process.env, DASHLAMP_HOME: home, DASHLAMP_PIPE: '', DASHLAMP_AMBERLIGHT_DIRS: amberlightDir, DASHLAMP_SESSION_WINDOW: 'off', DASHLAMP_CONFIRM_WINDOW: 'off' };
 
-  keep(
+  const dataDir = opts.databaseOnDisk ? path.join(tmp, 'database') : null;
+  const api = keep(
     'api',
-    spawn(process.execPath, [path.join(ROOT, 'packages/server/dist/dev-server.js'), '--memory', '--port', '3211', ...(opts.apiArgs ?? [])], { cwd: ROOT, env, windowsHide: true }),
+    spawn(process.execPath, [path.join(ROOT, 'packages/server/dist/dev-server.js'), ...(dataDir ? ['--data', dataDir] : ['--memory']), '--port', '3211', ...(opts.apiArgs ?? [])], { cwd: ROOT, env, windowsHide: true }),
   );
   keep(
     'web',
@@ -106,6 +119,27 @@ export async function startStack(opts: StackOptions = {}): Promise<Stack> {
   };
 
   const browser = await chromium.launch({ channel: 'chrome', headless: true, ...(opts.browserArgs ? { args: opts.browserArgs } : {}) });
+  const worlds = new Map<Page, CDPSession>();
+  const webauthn = async (p: Page): Promise<CDPSession> => {
+    let cdp = worlds.get(p);
+    if (!cdp) {
+      cdp = await p.context().newCDPSession(p);
+      await cdp.send('WebAuthn.enable', { enableUI: false });
+      worlds.set(p, cdp);
+    }
+    return cdp;
+  };
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const made = await newContext(options);
+    const newPage = made.newPage.bind(made);
+    made.newPage = async () => {
+      const p = await newPage();
+      await webauthn(p);
+      return p;
+    };
+    return made;
+  };
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   await page.goto(`${WEB}/dev/sign-in?user=e2e&next=${encodeURIComponent(`${WEB}/app/devices`)}`);
@@ -126,6 +160,7 @@ export async function startStack(opts: StackOptions = {}): Promise<Stack> {
   let companion: ChildProcess | null = null;
   const startCompanion = async (opts: { confirmWindow?: boolean } = {}): Promise<void> => {
     // The real window is topmost on this desktop, so runs keep it off except where it is the thing under test.
+    if (opts.confirmWindow && !REAL_WINDOW) throw new Error('The real window needs DASHLAMP_E2E_REAL_WINDOW=1.');
     const companionEnv = { ...env, DASHLAMP_CONFIRM_WINDOW: opts.confirmWindow ? '' : 'off' };
     companion = keep('companion', spawn(process.execPath, [CLI, 'start'], { env: companionEnv, windowsHide: true }));
     await until(() => /Paired: yes/.test(cli('status')) && !/not running/i.test(cli('status')), 'the companion to start', 30_000);
@@ -159,10 +194,16 @@ export async function startStack(opts: StackOptions = {}): Promise<Stack> {
     browser,
     context,
     page,
+    webauthn,
     cli,
     startCompanion,
     stopCompanion,
     logs,
+    dataDir,
+    async stopApi() {
+      killTree(api);
+      await sleep(1000);
+    },
     project(name) {
       const dir = path.join(tmp, `${String(++n).padStart(2, '0')}-${name}`);
       fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });

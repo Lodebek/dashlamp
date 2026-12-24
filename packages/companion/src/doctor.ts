@@ -6,6 +6,7 @@ import { CloudClient, type FetchLike } from './cloud.js';
 import { loadConfig } from './config.js';
 import { MAX_CLOCK_SKEW_SECONDS } from './core.js';
 import { errorCode } from './log.js';
+import { runOneShot, type OneShot } from './oneshot.js';
 import { loadCredentials } from './stores.js';
 
 export interface Check {
@@ -25,6 +26,23 @@ export interface DoctorOptions {
   hooksFile?: string;
   fetch?: FetchLike;
   nodeVersion?: string;
+  /** Runs Claude Code once by itself with the installed hooks. Tests give their own. */
+  oneShot?: OneShot;
+}
+
+async function oneShotCheck(run: OneShot, settingsFile: string): Promise<Check> {
+  const name = 'Other tools that start Claude by themselves still finish normally';
+  const r = await run(settingsFile);
+  const took = `${(r.ms / 1000).toFixed(1)} s`;
+  if (r.outcome === 'ok') return { name, ok: true, detail: `A one-off Claude run with the hooks finished in ${took}.` };
+  if (r.outcome === 'hung') {
+    return {
+      name,
+      ok: false,
+      detail: `A one-off Claude run with the hooks was still going after ${took} and was stopped. Run: dashlamp install-hooks. If it still fails, run: dashlamp uninstall-hooks`,
+    };
+  }
+  return { name, ok: false, optional: true, detail: `Could not check: Claude Code did not answer (${r.why}).` };
 }
 
 export async function doctor(opts: DoctorOptions): Promise<Check[]> {
@@ -101,6 +119,7 @@ export async function doctor(opts: DoctorOptions): Promise<Check[]> {
         : `Not installed in ${h.settingsFile}. Run: dashlamp install-hooks`,
     });
     if (h.installed) {
+      checks.push(await oneShotCheck(opts.oneShot ?? runOneShot, h.settingsFile));
       const info = readListenerInfo(opts.home);
       const kinds = { exe: 'a small compiled program (about 5 MB per open session)', sh: 'a small shell script', node: 'a Node script (about 44 MB per open session)' } as Record<string, string>;
       checks.push(

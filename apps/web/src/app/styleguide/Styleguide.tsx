@@ -9,7 +9,7 @@ import { nowSeconds } from '@/lib/time';
 import { useMounted } from '@/lib/use-now';
 import { Logo } from '@/components/app/Logo';
 import { ThemeControl } from '@/components/app/ThemeControl';
-import { DeliveryCard, type Delivery } from '@/components/screens/session/DeliveryCard';
+import { SentBubble, type Delivery } from '@/components/screens/session/SentMessage';
 import { AgentText, CodeBlock } from '@/components/ui/AgentText';
 import { Badge, StatusPill } from '@/components/ui/Badge';
 import { Banner } from '@/components/ui/Banner';
@@ -380,7 +380,7 @@ function DeliveryStates() {
       {states.map(([label, d]) => (
         <div key={label}>
           <p className="mb-1.5 text-sm text-ink-2">{label}</p>
-          <DeliveryCard delivery={d} pcName="Studio PC" onRetry={() => {}} onDismiss={() => {}} />
+          <SentBubble text="Go with option 1, exponential backoff with jitter." delivery={d} pcName="Studio PC" onRetry={() => {}} />
         </div>
       ))}
     </div>

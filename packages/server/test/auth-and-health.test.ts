@@ -34,8 +34,8 @@ describe('dev sign-in', () => {
   it('reads the header and the cookie', async () => {
     const auth = createDevAuth({ secret: SECRET, clock });
     const value = await auth.sessionValue('alice', T0 - 5);
-    expect(await auth.getUser(req({ [DEV_SESSION_HEADER]: value }))).toEqual({ userId: 'alice', authenticatedAt: T0 - 5 });
-    expect(await auth.getUser(req({ cookie: `other=1; ${DEV_SESSION_COOKIE}=${value}` }))).toEqual({ userId: 'alice', authenticatedAt: T0 - 5 });
+    expect(await auth.getUser(req({ [DEV_SESSION_HEADER]: value }))).toEqual({ userId: 'alice', authenticatedAt: T0 - 5, sessionId: expect.any(String) });
+    expect(await auth.getUser(req({ cookie: `other=1; ${DEV_SESSION_COOKIE}=${value}` }))).toEqual({ userId: 'alice', authenticatedAt: T0 - 5, sessionId: expect.any(String) });
     expect(await auth.setCookie('alice')).toMatch(/HttpOnly; SameSite=Lax/);
   });
 
@@ -79,7 +79,7 @@ describe('hosted sign-in (createAmplifyAuth)', () => {
 
   it('takes the sign-in time from the token when it carries one', async () => {
     const claims = { sub: 'u_123', session_id: 's_1', amr: [{ method: 'password', timestamp: T0 - 900 }, { method: 'totp', timestamp: T0 - 30 }] };
-    expect(await auth(session('u_123', claims)).getUser(req({}))).toEqual({ userId: 'u_123', authenticatedAt: T0 - 30 });
+    expect(await auth(session('u_123', claims)).getUser(req({}))).toEqual({ userId: 'u_123', authenticatedAt: T0 - 30, sessionId: 's_1' });
   });
 
   it('otherwise asks when the session started, once per session', async () => {
@@ -90,8 +90,8 @@ describe('hosted sign-in (createAmplifyAuth)', () => {
         return T0 - 120;
       },
     });
-    expect(await a.getUser(req({}))).toEqual({ userId: 'u_123', authenticatedAt: T0 - 120 });
-    expect(await a.getUser(req({}))).toEqual({ userId: 'u_123', authenticatedAt: T0 - 120 });
+    expect(await a.getUser(req({}))).toEqual({ userId: 'u_123', authenticatedAt: T0 - 120, sessionId: 's_1' });
+    expect(await a.getUser(req({}))).toEqual({ userId: 'u_123', authenticatedAt: T0 - 120, sessionId: 's_1' });
     expect(asked).toEqual(['u_123/s_1']);
   });
 
@@ -124,7 +124,7 @@ describe('hosted sign-in (createAmplifyAuth)', () => {
       auth(session('u_1', { sub: 'u_1', session_id: 's_1' }), { sessionStartedAt: async () => Promise.reject(new Error('down')) }),
       auth(session('u_1', { sub: 'u_1', session_id: 's_1', amr: [{ method: 'password', timestamp: 'soon' }] })),
     ];
-    for (const a of cases) expect(await a.getUser(req({}))).toEqual({ userId: 'u_1', authenticatedAt: 0 });
+    for (const a of cases) expect(await a.getUser(req({}))).toMatchObject({ userId: 'u_1', authenticatedAt: 0 });
   });
 
   it('reads the session id under the name the live service uses (sid)', async () => {

@@ -5,11 +5,14 @@
  * CryptoKey objects. The private key's bytes can never be read back by this page, by an
  * extension reading storage, or by the server; all this code can do with it is sign.
  */
+import { signFileDrop, signStart, signEnd, signShowCode, type EndEnvelope, type ShowCodeEnvelope, type SignedEnd, type SignedShowCode, type FileDrop, type SignedFileDrop, type SignedStart, type StartEnvelope } from '@/lib/core';
+import type { PcPin } from '@/lib/pc-trust';
 import {
   exportPublicJwk,
   exportReadingJwk,
   generateReadingKeyPair,
   openSealed,
+  openSealedBytes,
   readingKeyStatementText,
   fingerprint as fingerprintOf,
   generateSigningKeyPair,
@@ -30,6 +33,8 @@ const DB_NAME = 'dashlamp-device';
 const STORE = 'keys';
 const KEY_ID = 'signing-key-v1';
 const READING_ID = 'reading-key-v1';
+/** One per computer: whether its person said its code matched, and the keys they said it about. */
+const PIN_PREFIX = 'pc-pin-v1:';
 
 interface StoredKey {
   pair: CryptoKeyPair;
@@ -143,6 +148,26 @@ export async function forgetDeviceKey(): Promise<void> {
   if (!canSignHere()) return;
   await withStore('readwrite', (s) => s.delete(KEY_ID));
   await withStore('readwrite', (s) => s.delete(READING_ID));
+  // Answers about computers belong to this registration: a device paired again is asked again.
+  await withStore('readwrite', (s) => s.delete(IDBKeyRange.bound(PIN_PREFIX, `${PIN_PREFIX}\uffff`)));
+}
+
+/** What this device remembers about a computer's keys (public keys only), or null. */
+export async function readPcPin(pcDeviceId: string): Promise<PcPin | null> {
+  if (!canSignHere()) return null;
+  return (await withStore<PcPin | undefined>('readonly', (s) => s.get(PIN_PREFIX + pcDeviceId) as IDBRequest<PcPin | undefined>)) ?? null;
+}
+
+export async function writePcPin(pcDeviceId: string, pin: PcPin | null): Promise<void> {
+  if (pin) await withStore('readwrite', (s) => s.put(pin, PIN_PREFIX + pcDeviceId));
+  else await withStore('readwrite', (s) => s.delete(PIN_PREFIX + pcDeviceId));
+}
+
+/** Signs the message that names added files. It has its own purpose, so it can never pass as a reply or a start. */
+export async function signFileDropHere(drop: FileDrop): Promise<SignedFileDrop> {
+  const stored = await readStored();
+  if (!stored) throw new Error('This device has no signing key yet. Pair it first.');
+  return signFileDrop(drop, stored.pair.privateKey);
 }
 
 /** A reading key the browser can derive with, or null (same caution as for the signing key). */
@@ -201,11 +226,37 @@ export async function openConversationSealed(sealed: unknown, deviceId: string, 
   return openSealed(sealed, deviceId, stored.pair.privateKey, context);
 }
 
+/** The same for one sealed chunk of a made file, as raw bytes. */
+export async function openConversationSealedBytes(sealed: unknown, deviceId: string, context: string): Promise<Uint8Array> {
+  const stored = await readReading();
+  if (!stored) throw new Error('This device has no reading key yet.');
+  return openSealedBytes(sealed, deviceId, stored.pair.privateKey, context);
+}
+
 /** Signs the exact canonical bytes of the envelope with this browser's key. */
 export async function signEnvelope(envelope: ReplyEnvelope): Promise<SignedReply> {
   const stored = await readStored();
   if (!stored) throw new Error('This device has no signing key yet. Pair it first.');
   return coreSign(envelope, stored.pair.privateKey);
+}
+
+/** Signs a request to start a session. It names its own purpose, so it can never pass as a reply. */
+export async function signStartHere(start: StartEnvelope): Promise<SignedStart> {
+  const stored = await readStored();
+  if (!stored) throw new Error('This device has no signing key yet. Pair it first.');
+  return signStart(start, stored.pair.privateKey);
+}
+
+export async function signEndHere(end: EndEnvelope): Promise<SignedEnd> {
+  const stored = await readStored();
+  if (!stored) throw new Error('This device has no signing key yet. Pair it first.');
+  return signEnd(end, stored.pair.privateKey);
+}
+
+export async function signShowCodeHere(showCode: ShowCodeEnvelope): Promise<SignedShowCode> {
+  const stored = await readStored();
+  if (!stored) throw new Error('This device has no signing key yet. Pair it first.');
+  return signShowCode(showCode, stored.pair.privateKey);
 }
 
 /**

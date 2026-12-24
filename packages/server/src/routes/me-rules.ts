@@ -6,6 +6,7 @@
 import { CAPS, type DecisionEvent, type DecisionStatus } from '@dashlamp/core';
 import type { DecisionActionResponse, DecisionInfo, DecisionsResponse, RuleResponse, RulesResponse } from '../api-types.js';
 import { requireUser } from '../auth/guards.js';
+import { requireActionCheck } from '../lock.js';
 import type { Ctx, Services } from '../context.js';
 import { hasTrigram } from '../data/platform.js';
 import type { Queryable } from '../db/types.js';
@@ -57,6 +58,7 @@ export async function meRuleCreate(ctx: Ctx): Promise<Response> {
   const { svc } = ctx;
   const user = await requireUser(ctx, { fresh: true });
   const body = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['project_slug', 'body', 'priority', 'enabled']);
+  await requireActionCheck(ctx, user.userId, body);
   const slug = optNullableString(body, 'project_slug', SLUG_RULES) ?? null;
   const text = reqString(body, 'body', { max: CAPS.ruleBody });
   const priority = optInt(body, 'priority', 0, 1000) ?? 100;
@@ -81,6 +83,7 @@ export async function meRuleUpdate(ctx: Ctx): Promise<Response> {
   const missing = () => notFound('rule_not_found', 'No such rule.');
   if (!id) throw missing();
   const body = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['body', 'priority', 'enabled']);
+  await requireActionCheck(ctx, user.userId, body);
   const patch = {
     body: optString(body, 'body', { max: CAPS.ruleBody }),
     priority: optInt(body, 'priority', 0, 1000),
@@ -104,6 +107,7 @@ export async function meRuleUpdate(ctx: Ctx): Promise<Response> {
 export async function meRuleDelete(ctx: Ctx): Promise<Response> {
   const user = await requireUser(ctx, { fresh: true });
   const id = pathUuid(ctx.params['id']);
+  await requireActionCheck(ctx, user.userId, null);
   if (!id || !(await deleteRule(user.userId, ctx.svc.db, id))) throw notFound('rule_not_found', 'No such rule.');
   return ok({ rule_id: id, deleted: true });
 }

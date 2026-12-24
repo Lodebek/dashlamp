@@ -41,6 +41,7 @@ export const PACKAGE_FILES = [
   'hooks/listener/Listener.cs',
   'hooks/listener/listener.sh',
   'hooks/listener/listener.mjs',
+  'hooks/listener/StartSession.cs',
   'package.json',
 ] as const;
 

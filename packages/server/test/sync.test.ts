@@ -183,7 +183,7 @@ describe('what the PC gets back', () => {
     const after = await h.sync(pc, { have_event_seq: all.body.events[0].event_seq });
     expect(after.body.events.map((e: { summary: string }) => e.summary)).toEqual(['Target Node 22']);
     // The response carries exactly the contract's fields and nothing that could be run.
-    expect(Object.keys(all.body).sort()).toEqual(['conversation_requests', 'events', 'looking_for_seconds', 'mark', 'mark_key', 'ok', 'pc_device_id', 'phones', 'read_marks', 'replies', 'rules', 'server_time']);
+    expect(Object.keys(all.body).sort()).toEqual(['conversation_requests', 'events', 'file_requests', 'looking_for_seconds', 'mark', 'mark_key', 'ok', 'pc_device_id', 'phones', 'read_marks', 'replies', 'rules', 'server_time']);
   });
 
   it('records the away flag and when the PC was last seen', async () => {

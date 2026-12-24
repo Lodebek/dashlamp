@@ -46,6 +46,8 @@ export interface SessionWrite {
   failed: boolean;
   ran_seconds: number | null;
   ready: boolean;
+  can_end: boolean;
+  no_reply: string | null;
 }
 
 /**
@@ -64,26 +66,37 @@ export async function replaceSessions(
       where owner_id = $1 and pc_device_id = $2 and not (session_id = any($3::uuid[]))`,
     [ownerId, pcId, sessions.map((s) => s.session_id)],
   );
+  await upsertSessions(ownerId, db, pcId, sessions, now);
+}
+
+/** Adds or updates these sessions of a PC and leaves every other one as it is. */
+export async function upsertSessions(
+  ownerId: string,
+  db: Queryable,
+  pcId: string,
+  sessions: readonly SessionWrite[],
+  now: number,
+): Promise<void> {
   if (sessions.length === 0) return;
   await ensureProjects(ownerId, db, sessions.map((s) => s.project_slug));
   await db.query(
     `insert into public.sessions as cur
        (owner_id, pc_device_id, session_id, project_id, adapter, title, status, current_task, last_event_seq, updated_at, synced_at,
-        reports_unread, finished_at, unread_since, failed, ran_seconds, ready)
+        reports_unread, finished_at, unread_since, failed, ran_seconds, ready, can_end, no_reply)
      select $1, $2, s.session_id, p.id, s.adapter, s.title, s.status, s.current_task, s.last_event_seq,
             to_timestamp(s.updated_at), to_timestamp($4),
-            s.reports_unread, to_timestamp(s.finished_at), to_timestamp(s.unread_since), s.failed, s.ran_seconds, s.ready
+            s.reports_unread, to_timestamp(s.finished_at), to_timestamp(s.unread_since), s.failed, s.ran_seconds, s.ready, s.can_end, s.no_reply
        from jsonb_to_recordset($3::jsonb) as s(session_id uuid, project_slug text, adapter text, title text, status text,
                                                current_task text, last_event_seq bigint, updated_at float8,
                                                reports_unread boolean, finished_at float8, unread_since float8,
-                                               failed boolean, ran_seconds integer, ready boolean)
+                                               failed boolean, ran_seconds integer, ready boolean, can_end boolean, no_reply text)
        join public.projects p on p.owner_id = $1 and p.slug = s.project_slug
      on conflict (owner_id, pc_device_id, session_id) do update
        set project_id = excluded.project_id, adapter = excluded.adapter, title = excluded.title,
            status = excluded.status, current_task = excluded.current_task, last_event_seq = excluded.last_event_seq,
            updated_at = excluded.updated_at, synced_at = excluded.synced_at,
            reports_unread = excluded.reports_unread, finished_at = excluded.finished_at, failed = excluded.failed,
-           ran_seconds = excluded.ran_seconds, ready = excluded.ready,
+           ran_seconds = excluded.ran_seconds, ready = excluded.ready, can_end = excluded.can_end, no_reply = excluded.no_reply,
            -- A phone's read or unread that the PC has been told of, or not yet, outranks the PC's own picture of
            -- that same finish for a minute, so the page does not flip back while the PC catches up.
            unread_since = case
@@ -126,13 +139,16 @@ export async function replaceWaits(
   pcId: string,
   waits: readonly WaitWrite[],
   now: number,
+  /** Only the waits of these sessions may be closed; null for all of this PC's. */
+  onlySessions: readonly string[] | null = null,
 ): Promise<ClosedWait[]> {
   const { rows: closed } = await db.query<ClosedWait>(
     `update public.waits
         set closed_at = to_timestamp($4), assistant_excerpt = '', detail_json = '{}'
       where owner_id = $1 and pc_device_id = $2 and closed_at is null and not (wait_event_id = any($3::uuid[]))
+        and ($5::uuid[] is null or session_id = any($5::uuid[]))
       returning wait_event_id, session_id, (notified_at is not null) as notified`,
-    [ownerId, pcId, waits.map((w) => w.wait_event_id), now],
+    [ownerId, pcId, waits.map((w) => w.wait_event_id), now, onlySessions],
   );
   if (waits.length === 0) return closed;
   await db.query(
@@ -171,13 +187,15 @@ export interface SessionRow {
   failed: boolean;
   ran_seconds: number | null;
   ready: boolean;
+  can_end: boolean;
+  no_reply: string | null;
 }
 
 export async function listSessions(ownerId: string, db: Queryable): Promise<SessionRow[]> {
   const { rows } = await db.query<SessionRow>(
     `select s.pc_device_id, s.session_id, p.slug as project_slug, s.adapter, s.title, s.status, s.current_task,
             s.last_event_seq::float8 as last_event_seq, ${ep('s.updated_at')}, ${ep('s.synced_at')},
-            s.reports_unread, ${ep('s.finished_at')}, ${ep('s.unread_since')}, s.failed, s.ran_seconds, s.ready
+            s.reports_unread, ${ep('s.finished_at')}, ${ep('s.unread_since')}, s.failed, s.ran_seconds, s.ready, s.can_end, s.no_reply
        from public.sessions s
        join public.projects p on p.owner_id = $1 and p.id = s.project_id
       where s.owner_id = $1

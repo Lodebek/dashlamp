@@ -94,8 +94,24 @@ describe('everything else is still judged as before', () => {
   });
 });
 
+describe('the extension reporting its chat tabs', () => {
+  beforeEach(() => handle.mockClear());
+
+  it('is let through, and only as a POST naming itself', async () => {
+    expect((await call('POST', '/api/v1/me/browser-tabs', LIGHT)).reached).toBe(true);
+    expect((await call('POST', '/api/v1/me/browser-tabs', { ...LIGHT, 'sec-fetch-site': 'none' })).reached).toBe(true);
+    expect(await call('POST', '/api/v1/me/browser-tabs')).toEqual({ status: 409, errorCode: 'page_out_of_date', reached: false });
+    expect((await call('DELETE', '/api/v1/me/browser-tabs', LIGHT)).reached).toBe(false);
+  });
+
+  it('is still refused when a web page on another site sends it', async () => {
+    const r = await call('POST', '/api/v1/me/browser-tabs', { ...LIGHT, 'sec-fetch-site': 'cross-site' });
+    expect(r).toEqual({ status: 403, errorCode: 'cross_site_request', reached: false });
+  });
+});
+
 describe('fromToolbarLight on its own', () => {
-  it('names only GET of the queue with a light/<n> client', async () => {
+  it('names only the queue read and the chat-tab report, with a light/<n> client', async () => {
     const { fromToolbarLight } = await import('../src/lib/page-version');
     expect(fromToolbarLight('GET', '/api/v1/me/queue', 'light/1')).toBe(true);
     expect(fromToolbarLight('HEAD', '/api/v1/me/queue', 'light/1')).toBe(false);

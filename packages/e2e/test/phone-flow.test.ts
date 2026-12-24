@@ -182,25 +182,18 @@ describe.skipIf(!ON)('the web app as an app on a phone', () => {
     });
   }
 
-  it('on a 412 x 915 phone a question only the PC can answer is one slim line, and the conversation gets at least 75% of the screen', async () => {
+  it('on a 412 x 915 phone a session that is not connected says why in the answer area, and the conversation still gets at least 60% of the screen', async () => {
     await s.page.setViewportSize({ width: 412, height: 915 });
     await s.page.goto(`${WEB}/app`);
     await s.page.locator('a[href^="/app/session/"]').filter({ hasText: 'Lay out the garden beds at the desk' }).first().click();
     await s.page.waitForURL(/\/app\/session\//, { timeout: 30_000 });
-    await s.page.locator('section[aria-labelledby="answer-h"]').getByText('Answer on E2E PC').waitFor({ timeout: 60_000 });
+    await s.page.locator('section[aria-labelledby="answer-h"]').getByText('Not connected yet').waitFor({ timeout: 60_000 });
     await sleep(1500);
     const m = await conversationShare(s.page);
-    note(`not answerable here: conversation column ${Math.round(m.scroller)} of ${Math.round(m.area)} px (${Math.round(m.ratio * 100)}%), answer area ${Math.round(m.dock)} px`);
-    expect(m.ratio).toBeGreaterThanOrEqual(0.75);
-    expect(m.dock).toBeLessThanOrEqual(56);
-    expect(await s.page.locator('section[aria-labelledby="answer-h"]').getByText('its window was closed').count()).toBe(0);
-    // "Why?" holds the explanation.
-    await s.page.getByRole('button', { name: 'Why?' }).click();
-    const sheet = s.page.getByRole('dialog');
-    await sheet.waitFor({ timeout: 10_000 });
-    expect(await sheet.innerText()).toContain('Answer on E2E PC');
-    expect(await sheet.innerText()).toContain('its window was closed');
-    await sheet.getByRole('button', { name: 'Close' }).click();
+    note(`not connected: conversation column ${Math.round(m.scroller)} of ${Math.round(m.area)} px (${Math.round(m.ratio * 100)}%), answer area ${Math.round(m.dock)} px`);
+    expect(m.ratio).toBeGreaterThanOrEqual(0.6);
+    expect(m.dock).toBeLessThanOrEqual(220);
+    expect(await s.page.getByRole('button', { name: 'Why?' }).count()).toBe(0);
     await s.page.setViewportSize({ width: 390, height: 844 });
   });
 

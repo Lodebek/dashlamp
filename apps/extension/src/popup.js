@@ -5,11 +5,14 @@
  * one, and shows that. A count is only ever shown from a read that just succeeded; when the site
  * cannot be read, the popup says so and gives the last good time, in the past tense.
  */
+import { chatSettings, lastSent } from './lib/chat-store.js';
+import { SEND_TROUBLE_TEXT } from './lib/chat-upload.js';
 import { h, icon, mark } from './lib/dom.js';
 import { QUEUE_PATH, SIGN_IN_PATH, sessionPath } from './lib/open.js';
 import { KIND_LABEL, TROUBLE_TEXT } from './lib/queue.js';
 import { hostOf } from './lib/site.js';
 import { load } from './lib/store.js';
+import { SITES } from './sites/index.js';
 import { ago, clock, duration, sessions } from './lib/words.js';
 
 /** @typedef {import('./lib/store.js').Reading} Reading */
@@ -178,4 +181,23 @@ async function check() {
   render(fresh && typeof fresh.kind === 'string' ? fresh : (after.reading ?? { kind: 'not_set_up' }), after.lastOk, false);
 }
 
+/** One line on Chat tabs, once a site is connected: what is shown, or where to switch it on. */
+async function chatLine() {
+  const line = /** @type {HTMLElement} */ (document.getElementById('chatline'));
+  const [saved, chat, sent] = await Promise.all([load(), chatSettings(), lastSent()]);
+  line.hidden = !saved.site;
+  const on = SITES.filter((s) => chat.sites[s.id]).map((s) => s.name);
+  if (on.length === 0) {
+    const link = h('a', { href: '#', onclick: (/** @type {Event} */ e) => (e.preventDefault(), openSettings()) }, 'Show chat tabs in your Queue');
+    line.replaceChildren(link);
+    return;
+  }
+  const trouble = sent && !sent.ok ? ` Not sent: ${SEND_TROUBLE_TEXT[sent.reason ?? 'unreachable']}.` : '';
+  line.replaceChildren(`Chat tabs in your Queue: ${on.join(', ')}.${trouble}`);
+}
+
+chrome.storage.onChanged.addListener((_, area) => {
+  if (area === 'local') void chatLine();
+});
+void chatLine();
 void check();

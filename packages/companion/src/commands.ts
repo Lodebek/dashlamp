@@ -13,15 +13,22 @@ import type { CompanionCommand } from '@dashlamp/core';
 import { NotRunningError, sendCommand } from './client.js';
 import { checkServerUrl, loadConfig, updateConfig, type StopStrategy } from './config.js';
 import { Daemon } from './daemon.js';
-import { defaultPhoneConfirm } from './confirm.js';
+import { addFolder, checkFolder, loadFolders, removeFolder } from './folders.js';
+import { defaultLauncher, defaultNotifier } from './launcher.js';
+import { seenFolders } from './starts.js';
+import nodePath from 'node:path';
+import os from 'node:os';
+import { defaultCodeWindow, defaultPhoneConfirm } from './confirm.js';
 import { defaultPresenceProbe } from './presence.js';
 import { doctor } from './doctor.js';
+import type { OneShot } from './oneshot.js';
 import { oneLine } from './core.js';
 import { pair } from './pair.js';
-import { ensurePipePath, pipePath, stateDir } from './paths.js';
+import { ensurePipePath, FILES, pipePath, stateDir } from './paths.js';
+import { loadPcKeys } from './pckeys.js';
 import { autostartState, isRunning, setAutostart, startDetached, stopRunning } from './background.js';
 import { adopt, programFiles, settle } from './layout.js';
-import { loadCredentials } from './stores.js';
+import { loadCache, loadCredentials } from './stores.js';
 
 /**
  * The standing listener for this PC (see the adapter's listener folder): compiled here on Windows,
@@ -52,8 +59,12 @@ const HELP = `dashlamp: answer the AI agents at your desk from your phone.
   dashlamp away on|off                             Say you are away / back at the desk
   dashlamp phones                                  Phones on your account, with fingerprints
   dashlamp trust <fingerprint>                     Trust a phone after comparing its fingerprint
-  dashlamp untrust <device_id>                     Stop trusting a phone
+  dashlamp fingerprint                             This computer's code, to compare on your devices
+  dashlamp untrust <device_id>                     Stop trusting a phone (its lock goes with it)
   dashlamp sync                                    Sync with the server now
+  dashlamp folders add <folder>                    Let your trusted devices start a session in this folder
+  dashlamp folders list                            The folders your devices can start a session in
+  dashlamp folders remove <folder or name>         Stop offering a folder
   dashlamp doctor [--settings-file <path>] [--hooks-file <path>]   Check the setup
   dashlamp install-hooks [--strategy <s>] [--settings-file <path>] [--shell-form] [--antigravity [--hooks-file <path>]]
   dashlamp uninstall-hooks [--settings-file <path>] [--antigravity [--hooks-file <path>]]
@@ -105,6 +116,8 @@ export interface CliIO {
   env: NodeJS.ProcessEnv;
   /** Asks a question and resolves with the typed line. Absent: nothing can be asked (no terminal). */
   ask?: (question: string) => Promise<string>;
+  /** For doctor's self-test; the real one starts Claude Code. */
+  oneShot?: OneShot;
 }
 
 /** Reads one line from the terminal. Only offered when stdin is a terminal. */
@@ -161,6 +174,15 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
       io.out(HELP);
       return 0;
 
+    case 'fingerprint': {
+      const keys = await loadPcKeys(home);
+      if (!keys) {
+        io.err(`This computer's keys cannot be read (${FILES.pcKeys} in ${home}).`);
+        return 1;
+      }
+      io.out(json ? JSON.stringify({ code: keys.code }) : `This computer's code: ${keys.code}`);
+      return 0;
+    }
     case 'start': {
       if (flags.detach === true) {
         // A packaged copy run from npm's cache starts the installed copy, never itself.
@@ -179,7 +201,17 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
       // The probe reports its own trouble into the companion's log through the daemon it serves.
       let daemonRef: Daemon | null = null;
       const presence = defaultPresenceProbe(Date.now, (what) => daemonRef?.log.warn(what));
-      const daemon = new Daemon({ home, pipe: startPipe, echoLog: flags.verbose === true, presence, confirmPhone: defaultPhoneConfirm() });
+      const platform = { home, listenerDir: programFiles().listenerDir };
+      const daemon = new Daemon({
+        home,
+        pipe: startPipe,
+        echoLog: flags.verbose === true,
+        presence,
+        confirmPhone: defaultPhoneConfirm(),
+        showCode: defaultCodeWindow(),
+        launcher: defaultLauncher(platform),
+        notify: defaultNotifier(platform),
+      });
       daemonRef = daemon;
       try {
         await daemon.start();
@@ -238,6 +270,41 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
     }
     case 'sync':
       return talk({ t: 'cmd', cmd: 'sync' });
+
+    case 'folders': {
+      const what = positional[1] ?? 'list';
+      const target = positional.slice(2).join(' ');
+      if (what === 'list') {
+        const folders = loadFolders(home);
+        if (json) io.out(JSON.stringify(folders));
+        else if (folders.length === 0) io.out('No folders are offered, so your devices cannot start a session here. Add one with: dashlamp folders add <folder>');
+        else {
+          io.out('Your trusted devices can start a session in these folders:');
+          for (const f of folders) io.out(`  ${line(f.label, 80)}  ${line(f.path, 400)}`);
+        }
+        return 0;
+      }
+      if ((what !== 'add' && what !== 'remove') || !target) {
+        io.err('Use: dashlamp folders add <folder>   or   dashlamp folders list   or   dashlamp folders remove <folder>');
+        return 1;
+      }
+      if (what === 'remove') {
+        if (!removeFolder(home, target)) {
+          io.err('That folder is not in the list. See: dashlamp folders list');
+          return 1;
+        }
+        io.out('Removed. Your devices can no longer start a session there.');
+        return 0;
+      }
+      const r = addFolder(home, nodePath.resolve(target));
+      if (!r.ok) {
+        io.err(`Not added. ${line(r.message, 500)}`);
+        return 1;
+      }
+      io.out(r.already ? `Already offered: ${line(r.folder.path, 400)}` : `Added. Your trusted devices can now start a session in "${line(r.folder.label, 80)}".`);
+      io.out('If Claude has never been used in this folder, it may ask at this computer whether you trust it.');
+      return 0;
+    }
 
     case 'pair': {
       const server = str(flags.server) ?? loadConfig(home).config.server_url;
@@ -391,6 +458,23 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
         later.push('dashlamp autostart on');
       }
 
+      // Optional: folders a device may start a session in. Each is asked, and only a typed yes counts.
+      if (io.ask && !yes) {
+        const offered = new Set(loadFolders(home).map((f) => f.path.toLowerCase()));
+        const cached = loadCache(home).sessions.map((s) => s.folder).filter((f): f is string => !!f);
+        const claudeDir = io.env.CLAUDE_CONFIG_DIR || nodePath.join(io.env.USERPROFILE ?? io.env.HOME ?? os.homedir(), '.claude');
+        const candidates = (await seenFolders(cached, claudeDir)).filter((f) => !offered.has(f.toLowerCase()) && checkFolder(f).ok);
+        if (candidates.length > 0) {
+          io.out('');
+          io.out('Starting a session from your phone: choose the folders your trusted devices may start one in. Enter means no.');
+          for (const f of candidates) {
+            if (!/^\s*y(es)?\s*$/i.test(await io.ask(`  Offer ${line(f, 300)}? [y/N] `))) continue;
+            const r = addFolder(home, f);
+            io.out(r.ok ? '     Offered.' : `     Not added. ${line(r.message, 500)}`);
+          }
+        }
+      }
+
       io.out('');
       if (later.length) {
         io.out('Left for later:');
@@ -403,7 +487,7 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
     }
 
     case 'doctor': {
-      const checks = await doctor({ home, pipe, settingsFile: str(flags['settings-file']), hooksFile: str(flags['hooks-file']) });
+      const checks = await doctor({ home, pipe, oneShot: io.oneShot, settingsFile: str(flags['settings-file']), hooksFile: str(flags['hooks-file']) });
       if (json) io.out(JSON.stringify(checks));
       else for (const c of checks) io.out(`${c.ok ? ' ok ' : c.optional ? ' -- ' : 'FAIL'}  ${c.name}: ${c.detail}`);
       return checks.every((c) => c.ok || c.optional) ? 0 : 1;
@@ -520,7 +604,7 @@ function printResult(c: CompanionCommand, r: Record<string, unknown>, io: CliIO)
       io.out(r.away ? 'Away. Replies from trusted phones will be accepted.' : 'Back at the desk. Waiting agents were let go.');
       return;
     case 'phones': {
-      const phones = (r.phones as { device_id: string; name: string; fingerprint: string; trusted: boolean; revoked: boolean; server_fingerprint_matches: boolean | null }[]) ?? [];
+      const phones = (r.phones as { device_id: string; name: string; fingerprint: string; trusted: boolean; revoked: boolean; server_fingerprint_matches: boolean | null; lock?: boolean }[]) ?? [];
       if (!phones.length) {
         io.out('No phones yet. On the phone, open the web app and choose "Pair this device", then run dashlamp sync.');
         return;
@@ -528,6 +612,7 @@ function printResult(c: CompanionCommand, r: Record<string, unknown>, io: CliIO)
       for (const p of phones) {
         const state = p.revoked ? 'revoked' : p.trusted ? 'trusted' : 'NOT trusted';
         io.out(`${line(p.fingerprint)}  ${state.padEnd(11)} ${line(p.name, 60)}  (${line(p.device_id)})`);
+        if (p.lock && !p.revoked) io.out('    Fingerprint or face lock on: this computer only takes what it sends with a recent unlock.');
         if (p.server_fingerprint_matches === false) io.out('    Warning: the server showed a different fingerprint for this key.');
       }
       io.out('Trust a phone only after checking its fingerprint matches the one on its own screen.');
@@ -539,7 +624,7 @@ function printResult(c: CompanionCommand, r: Record<string, unknown>, io: CliIO)
       return;
     }
     case 'untrust':
-      io.out('Done. Replies from that phone will be refused.');
+      io.out('Done. Replies from that phone will be refused, and its lock here went with it.');
       return;
     case 'sync':
       io.out(`Synced. ${r.replies} repl${r.replies === 1 ? 'y' : 'ies'} received.`);

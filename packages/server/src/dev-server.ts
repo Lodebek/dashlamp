@@ -58,6 +58,8 @@ const { values: args } = parseArgs({
     data: { type: 'string' },
     'no-push': { type: 'boolean', default: false },
     'push-allow-origin': { type: 'string' },
+    // TESTS ONLY: lets a test move this server's clock forward (GET /dev/clock?advance=SECONDS).
+    'clock-control': { type: 'boolean', default: false },
   },
 });
 
@@ -136,10 +138,14 @@ async function main(): Promise<void> {
   const markCache = new Map<string, number>();
   log.info(`database ready (${dataDir ?? 'in memory'})`, { applied: migrated.applied.length, alreadyApplied: migrated.alreadyApplied.length });
 
-  const auth = createDevAuth({ secret: process.env.DEV_AUTH_SECRET ?? DEV_AUTH_SECRET });
+  /** TESTS ONLY: how far --clock-control has moved this server's clock, in milliseconds. */
+  let ahead = 0;
+  const clock = () => Date.now() + ahead;
+  const auth = createDevAuth({ secret: process.env.DEV_AUTH_SECRET ?? DEV_AUTH_SECRET, clock });
   const api = createApi({
     db,
     auth,
+    clock,
     config: { tokenPepper, ...devPushConfig() },
     log,
     onMarkBehind(ownerId) {
@@ -166,7 +172,7 @@ async function main(): Promise<void> {
         return send(res, 204, {
           ...cors,
           'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-          'access-control-allow-headers': 'content-type, authorization, x-dashlamp-dev-session',
+          'access-control-allow-headers': 'content-type, authorization, x-dashlamp-dev-session, x-dashlamp-check',
           'access-control-max-age': '600',
           vary: 'Origin',
         }, null);
@@ -227,6 +233,10 @@ async function main(): Promise<void> {
     }
     if (url.pathname === '/dev/sign-out') {
       return json(res, 200, { ok: true }, { ...cors, 'set-cookie': `${DEV_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` });
+    }
+    if (url.pathname === '/dev/clock' && args['clock-control']) {
+      ahead += Math.max(0, Math.floor(Number(url.searchParams.get('advance') ?? 0)) || 0) * 1000;
+      return json(res, 200, { ok: true, ahead_seconds: ahead / 1000 }, cors);
     }
     if (url.pathname === '/dev/stats') return json(res, 200, { ok: true, ...stats }, cors);
     if (url.pathname === '/dev/whoami') {

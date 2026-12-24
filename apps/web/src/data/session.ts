@@ -1,7 +1,9 @@
 'use client';
 
+import { stashShared } from '@/lib/shared-text';
 import { useSyncExternalStore } from 'react';
 import { backend, HOSTED } from '@/lib/backend';
+import { forgetLastQueue } from '@/lib/last-queue';
 
 /**
  * Where "Sign in" sends people; the page to come back to is appended, URL-encoded.
@@ -15,7 +17,8 @@ export const SIGN_IN_URL = HOSTED ? '/sign-in?next=' : '/dev/sign-in?user=demo&n
 /** The sign-in link for coming back to `returnTo` (default: the current page). */
 export function signInHref(returnTo?: string): string {
   const back = returnTo ?? (typeof window !== 'undefined' ? window.location.href : '/app');
-  return `${SIGN_IN_URL}${encodeURIComponent(back)}`;
+  // Text shared into the app stays on this device: it is not sent along as part of the way back.
+  return `${SIGN_IN_URL}${encodeURIComponent(typeof window !== 'undefined' ? stashShared(back) : back)}`;
 }
 
 /**
@@ -23,6 +26,7 @@ export function signInHref(returnTo?: string): string {
  * Notifications to this device stop first, so session titles do not keep appearing on it.
  */
 export async function signOut(): Promise<void> {
+  forgetLastQueue({ signingOut: true });
   // Loaded only now: api.ts depends on this module through http.ts.
   await import('./api').then((m) => m.forgetNotificationsHere()).catch(() => undefined);
   const client = backend();
@@ -53,7 +57,10 @@ function set(next: Partial<AuthState>) {
   listeners.forEach((l) => l());
 }
 
-export const markSignedOut = () => set({ signedOut: true });
+export const markSignedOut = () => {
+  forgetLastQueue();
+  set({ signedOut: true });
+};
 export const markSignedIn = () => set({ signedOut: false });
 export const markFreshNeeded = () => set({ freshNeeded: true });
 export const dismissFreshNeeded = () => set({ freshNeeded: false });

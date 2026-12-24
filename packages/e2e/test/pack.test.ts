@@ -87,7 +87,7 @@ describe.skipIf(!ON)('the npm package: installed the way npx does it', () => {
     fs.mkdirSync(home);
     settingsFile = path.join(tmp, 'claude', 'settings.json');
     fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
-    env = { ...process.env, DASHLAMP_PIPE: '', DASHLAMP_CONFIRM_WINDOW: 'off' };
+    env = { ...process.env, DASHLAMP_PIPE: '', DASHLAMP_CONFIRM_WINDOW: 'off', DASHLAMP_SESSION_WINDOW: 'off' };
     delete env.DASHLAMP_HOME;
   });
 

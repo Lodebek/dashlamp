@@ -30,10 +30,22 @@ const TABLES = [
   'push_subscriptions',
   'conversation_requests',
   'conversation_pages',
+  'made_lists',
+  'file_requests',
+  'file_chunks',
+  'drop_requests',
+  'drop_chunks',
+  'browser_tabs',
+  'start_requests',
+  'folder_lists',
+  'pc_asks',
+  'device_locks',
+  'lock_sessions',
+  'lock_nonces',
 ] as const;
 type Table = (typeof TABLES)[number];
 /** Tables "authenticated" has no grant on at all: nothing in them is useful to a browser. */
-const NO_GRANT: ReadonlySet<Table> = new Set(['pairing_codes', 'push_subscriptions', 'conversation_requests', 'conversation_pages']);
+const NO_GRANT: ReadonlySet<Table> = new Set(['pairing_codes', 'push_subscriptions', 'conversation_requests', 'conversation_pages', 'made_lists', 'file_requests', 'file_chunks', 'drop_requests', 'drop_chunks', 'start_requests', 'folder_lists', 'pc_asks', 'device_locks', 'lock_sessions', 'lock_nonces']);
 
 let h: Harness;
 let alice: Tenant;
@@ -79,6 +91,46 @@ beforeAll(async () => {
     await h.sql(
       `insert into public.conversation_pages (owner_id, pc_device_id, session_id, first, total, sealed) values ($1, $2, $3, 0, 1, $4::jsonb)`,
       [t.user, t.pc.pcId, t.stopSession.session_id, JSON.stringify({ ct: 'AAAA' })],
+    );
+  }
+  // A sealed list of made files, a request for one and a chunk of it (the API is tested in files.test.ts).
+  for (const t of [alice, bob]) {
+    const where = [t.user, t.pc.pcId, t.stopSession.session_id];
+    await h.sql(`insert into public.made_lists (owner_id, pc_device_id, session_id, sealed) values ($1, $2, $3, '{"ct":"AAAA"}'::jsonb)`, where);
+    await h.sql(`insert into public.file_requests (owner_id, pc_device_id, session_id, file_id) values ($1, $2, $3, gen_random_uuid())`, where);
+    await h.sql(
+      `insert into public.file_chunks (owner_id, pc_device_id, session_id, file_id, part, parts, size, sealed, bytes)
+       values ($1, $2, $3, gen_random_uuid(), 0, 1, 1, '{"ct":"AAAA"}'::jsonb, 4)`,
+      where,
+    );
+  }
+  // A request to start a session and a sealed folder list for each (the API is tested in starts.test.ts).
+  for (const t of [alice, bob]) {
+    await h.sql(`insert into public.start_requests (owner_id, request_id, pc_device_id, device_id, expires_at) values ($1, gen_random_uuid(), $2, $3, now())`, [t.user, t.pc.pcId, t.phone.deviceId]);
+    await h.sql(`insert into public.folder_lists (owner_id, pc_device_id, sealed) values ($1, $2, '{"ct":"AAAA"}'::jsonb)`, [t.user, t.pc.pcId]);
+    await h.sql(`insert into public.pc_asks (owner_id, request_id, pc_device_id, device_id, kind, expires_at) values ($1, gen_random_uuid(), $2, $3, 'end', now())`, [t.user, t.pc.pcId, t.phone.deviceId]);
+  }
+  // A send of added files and a chunk of it for each (the API is tested in drops.test.ts).
+  for (const t of [alice, bob]) {
+    await h.sql(`insert into public.drop_requests (owner_id, request_id, pc_device_id, session_id, sizes) values ($1, $2, $3, $4, '[1]'::jsonb)`, [t.user, seededDrop(t.user), t.pc.pcId, t.stopSession.session_id]);
+    await h.sql(`insert into public.drop_chunks (owner_id, request_id, file, part, sealed, bytes) values ($1, $2, 0, 0, '{"ct":"AAAA"}'::jsonb, 4)`, [t.user, seededDrop(t.user)]);
+  }
+  // A device lock, a session held to it and a challenge for each (the API is tested in locks.test.ts).
+  for (const t of [alice, bob]) {
+    await h.sql(
+      `insert into public.device_locks (owner_id, device_id, credential_id, public_key, alg, rp_id, origin, notice, changed_at)
+       values ($1, $2, 'c', 'k', -7, 'dashlamp.test', 'http://dashlamp.test', '{}'::jsonb, 1)`,
+      [t.user, t.phone.deviceId],
+    );
+    await h.sql(`insert into public.lock_sessions (owner_id, session_hash, device_id) values ($1, repeat('a', 64), $2)`, [t.user, t.phone.deviceId]);
+    await h.sql(`insert into public.lock_nonces (owner_id, nonce, expires_at) values ($1, 'n', now())`, [t.user]);
+  }
+  // A chat tab for each (the API that stores them is tested in browser-tabs.test.ts).
+  for (const t of [alice, bob]) {
+    await h.sql(
+      `insert into public.browser_tabs (owner_id, browser_id, tab_id, browser_name, device_name, site, title, state, state_since, updated_at, synced_at)
+       values ($1, gen_random_uuid(), gen_random_uuid(), 'Chrome', 'PC', 'Claude', 'A chat', 'ready', now(), now(), now())`,
+      [t.user],
     );
   }
   // Every table holds rows for both users, so "Alice sees none of Bob's" is not vacuous.
@@ -190,6 +242,70 @@ function insertFor(table: Table, who: Ids): [string, unknown[]] {
         `insert into public.conversation_requests (owner_id, pc_device_id, session_id) values ($1, $2, gen_random_uuid()) returning session_id`,
         [who.owner, who.pc],
       ];
+    case 'made_lists':
+      return [
+        `insert into public.made_lists (owner_id, pc_device_id, session_id, sealed) values ($1, $2, gen_random_uuid(), '{"ct":"AAAA"}'::jsonb) returning session_id`,
+        [who.owner, who.pc],
+      ];
+    case 'file_requests':
+      return [
+        `insert into public.file_requests (owner_id, pc_device_id, session_id, file_id) values ($1, $2, gen_random_uuid(), gen_random_uuid()) returning file_id`,
+        [who.owner, who.pc],
+      ];
+    case 'file_chunks':
+      return [
+        `insert into public.file_chunks (owner_id, pc_device_id, session_id, file_id, part, parts, size, sealed, bytes)
+         values ($1, $2, gen_random_uuid(), gen_random_uuid(), 0, 1, 1, '{"ct":"AAAA"}'::jsonb, 4) returning file_id`,
+        [who.owner, who.pc],
+      ];
+    case 'start_requests':
+      return [
+        `insert into public.start_requests (owner_id, request_id, pc_device_id, device_id, expires_at)
+         values ($1, gen_random_uuid(), $2, $3, now()) returning request_id`,
+        [who.owner, who.pc, who.phone],
+      ];
+    case 'drop_requests':
+      return [
+        `insert into public.drop_requests (owner_id, request_id, pc_device_id, session_id, sizes) values ($1, gen_random_uuid(), $2, gen_random_uuid(), '[1]'::jsonb) returning request_id`,
+        [who.owner, who.pc],
+      ];
+    case 'drop_chunks':
+      return [
+        `insert into public.drop_chunks (owner_id, request_id, file, part, sealed, bytes) values ($1, $2, 0, 1, '{"ct":"AAAA"}'::jsonb, 4) returning request_id`,
+        [who.owner, seededDrop(who.owner)],
+      ];
+    // On the PC's device id: the phone already has its one lock.
+    case 'device_locks':
+      return [
+        `insert into public.device_locks (owner_id, device_id, credential_id, public_key, alg, rp_id, origin, notice, changed_at)
+         values ($1, $2, 'planted', 'planted', -7, 'planted.test', 'https://planted.test', '{"planted":true}'::jsonb, 1) returning device_id`,
+        [who.owner, who.pc],
+      ];
+    case 'lock_sessions':
+      return [
+        `insert into public.lock_sessions (owner_id, session_hash, device_id) values ($1, md5(random()::text) || md5(random()::text), $2) returning device_id`,
+        [who.owner, who.phone],
+      ];
+    case 'lock_nonces':
+      return [`insert into public.lock_nonces (owner_id, nonce, expires_at) values ($1, md5(random()::text), now()) returning nonce`, [who.owner]];
+    case 'pc_asks':
+      return [
+        `insert into public.pc_asks (owner_id, request_id, pc_device_id, device_id, kind, expires_at)
+         values ($1, gen_random_uuid(), $2, $3, 'show_code', now()) returning request_id`,
+        [who.owner, who.pc, who.phone],
+      ];
+    case 'folder_lists':
+      // On the phone's device id: each PC has its one list.
+      return [
+        `insert into public.folder_lists (owner_id, pc_device_id, sealed) values ($1, $2, '{"ct":"AAAA"}'::jsonb) returning pc_device_id`,
+        [who.owner, who.phone],
+      ];
+    case 'browser_tabs':
+      return [
+        `insert into public.browser_tabs (owner_id, browser_id, tab_id, browser_name, device_name, site, title, state, state_since, updated_at, synced_at)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 'Chrome', 'PC', 'Claude', 'Planted', 'ready', now(), now(), now()) returning tab_id`,
+        [who.owner],
+      ];
     case 'conversation_pages':
       return [
         `insert into public.conversation_pages (owner_id, pc_device_id, session_id, first, total, sealed)
@@ -222,7 +338,21 @@ const TOUCH: Record<Table, string> = {
   push_subscriptions: 'endpoint',
   conversation_requests: 'requested_at',
   conversation_pages: 'uploaded_at',
+  made_lists: 'uploaded_at',
+  file_requests: 'requested_at',
+  file_chunks: 'uploaded_at',
+  browser_tabs: 'title',
+  start_requests: 'status',
+  folder_lists: 'uploaded_at',
+  pc_asks: 'status',
+  drop_requests: 'status',
+  drop_chunks: 'uploaded_at',
+  device_locks: 'idle_seconds',
+  lock_sessions: 'created_at',
+  lock_nonces: 'expires_at',
 };
+
+const seededDrop = (owner: string): string => (owner === 'alice' ? '11111111-1111-4111-8111-111111111111' : '22222222-2222-4222-8222-222222222222');
 
 async function bobsRows(tx: Transaction): Promise<string> {
   await tx.query('reset role');

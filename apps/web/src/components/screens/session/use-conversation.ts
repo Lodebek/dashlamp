@@ -5,7 +5,8 @@ import type { UnixSeconds } from '@/lib/core';
 import { ensureConversationKey, getConversation, requestConversation } from '@/data/api';
 import { onChange } from '@/lib/change-signal';
 import { noteArrival } from '@/lib/conversation-wait';
-import { mergePages, type MergedConversation, type OpenedPage } from '@/lib/conversation-merge';
+import { answersAsk, mergePages, type MergedConversation, type OpenedPage, type PageAsk } from '@/lib/conversation-merge';
+import type { SessionFiles } from '@/lib/made-files';
 
 /**
  * How often the cloud is asked for the page after a request, and for how long: every second for
@@ -40,6 +41,14 @@ export interface ConversationHook {
   earlierFailed: boolean;
   showEarlier: () => void;
   retry: () => void;
+  /** The files the session made, when the PC has sent a list this device can open. */
+  made?: SessionFiles | null;
+  /** Something was left out because the computer did not sign it. */
+  refused?: boolean;
+  /** Newer turns have been asked for; what is shown is from before. */
+  refreshing?: boolean;
+  /** The PC did not send the newer turns in time; what is shown may be out of date. */
+  behind?: boolean;
 }
 
 export interface ConversationInput {
@@ -54,7 +63,7 @@ export interface ConversationInput {
   refusedByPc: boolean;
 }
 
-const pageKey = (p: OpenedPage) => `${p.page.first}:${p.page.total}:${p.uploaded_at}`;
+const pageKey = (p: OpenedPage) => `${p.page.first}:${p.page.total}:${p.uploaded_at}:${p.answers ?? ''}`;
 
 /**
  * Reads a session's conversation, sealed by the PC for this device, into memory. Nothing is
@@ -70,6 +79,13 @@ export function useConversation(input: ConversationInput): ConversationHook {
   const [attempt, setAttempt] = useState(0);
   const [askedAt, setAskedAt] = useState<number | null>(null);
   const merged = useMemo(() => mergePages(pages), [pages]);
+  const [made, setMade] = useState<SessionFiles | null>(null);
+  const [refused, setRefused] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [behind, setBehind] = useState(false);
+  /** A request for the newest page is waiting for its answer. */
+  const newestOut = useRef(false);
+  const madeAt = useRef(0);
 
   const pagesRef = useRef<OpenedPage[]>([]);
   const stopPoll = useRef<(() => void) | null>(null);
@@ -94,7 +110,8 @@ export function useConversation(input: ConversationInput): ConversationHook {
     (id: string, before: number | null, done: (arrived: boolean, unreadable: number) => void) => {
       stopPoll.current?.();
       lastAsk.current = Date.now();
-      const baseline = pagesRef.current.reduce((m, p) => Math.max(m, p.uploaded_at), 0);
+      /** This request as the server recorded it; nothing counts as its answer before then. */
+      let asked: PageAsk | null = null;
       let ended = false;
       let reading = false;
       let ticks = 0;
@@ -119,8 +136,15 @@ export function useConversation(input: ConversationInput): ConversationHook {
           const r = await getConversation(id);
           if (ended) return;
           unreadable = r.unreadable;
+          setRefused(r.refused > 0);
+          if (r.made && r.made.uploaded_at >= madeAt.current) {
+            madeAt.current = r.made.uploaded_at;
+            setMade({ session_id: id, files: r.made.files, more: r.made.more });
+          }
           take(r.pages);
-          if (r.pages.some((p) => p.uploaded_at > baseline)) end(true);
+          const at = asked;
+          // A page the cloud already held is shown, but is not the answer: keep looking.
+          if (at && r.pages.some((p) => answersAsk(p, at))) end(true);
         } catch {
           // A passing failure: the next tick tries again.
         } finally {
@@ -152,8 +176,9 @@ export function useConversation(input: ConversationInput): ConversationHook {
         document.removeEventListener('visibilitychange', onVisibility);
       };
       requestConversation(id, before)
-        .then(() => {
+        .then((r) => {
           if (ended) return;
+          asked = r;
           if (document.visibilityState === 'visible') {
             void look();
             start();
@@ -164,11 +189,35 @@ export function useConversation(input: ConversationInput): ConversationHook {
     [take],
   );
 
+  /** Asks for the newest turns and says how it went. */
+  const load = useCallback(
+    (id: string, done?: (arrived: boolean) => void) => {
+      newestOut.current = true;
+      ask(id, null, (arrived, unreadable) => {
+        newestOut.current = false;
+        setAskedAt(null);
+        setRefreshing(false);
+        setLoadingEarlier(false);
+        const held = pagesRef.current.length > 0;
+        setBehind(!arrived && held);
+        setState(arrived || held ? 'ready' : unreadable > 0 || refusedRef.current ? 'unconfirmed' : 'no_answer');
+        done?.(arrived);
+      });
+    },
+    [ask],
+  );
+
   // Opening a session (or trying again): key, request, read.
   useEffect(() => {
     live.current = false;
     pagesRef.current = [];
     setPages([]);
+    setMade(null);
+    setRefused(false);
+    setRefreshing(false);
+    setBehind(false);
+    newestOut.current = false;
+    madeAt.current = 0;
     setLoadingEarlier(false);
     setEarlierFailed(false);
     if (!sessionId || !known) {
@@ -187,16 +236,10 @@ export function useConversation(input: ConversationInput): ConversationHook {
       if (cancelled) return;
       if (k === 'not_paired') return (setAskedAt(null), setState('not_paired'));
       if (k === 'failed') return (setAskedAt(null), setState('key_failed'));
-      ask(sessionId, null, (arrived, unreadable) => {
-        if (cancelled) return;
-        setAskedAt(null);
-        if (arrived) {
-          live.current = true;
-          noteArrival(Date.now() - startedAt);
-          setState('ready');
-        } else {
-          setState(unreadable > 0 || refusedRef.current ? 'unconfirmed' : 'no_answer');
-        }
+      // From here on, a change in the session asks again, even before this first answer.
+      live.current = true;
+      load(sessionId, (arrived) => {
+        if (arrived && !cancelled) noteArrival(Date.now() - startedAt);
       });
     });
     return () => {
@@ -204,7 +247,7 @@ export function useConversation(input: ConversationInput): ConversationHook {
       stopPoll.current?.();
       stopPoll.current = null;
     };
-  }, [sessionId, known, paired, canSign, attempt, ask]);
+  }, [sessionId, known, paired, canSign, attempt, load]);
 
   // The session moved on (new status or update time): ask again for newer turns, at most every 10 seconds.
   const seen = useRef<string | null>(null);
@@ -214,33 +257,44 @@ export function useConversation(input: ConversationInput): ConversationHook {
     seen.current = mark;
     if (before === null || before === mark || !live.current || !sessionId) return;
     const id = sessionId;
+    // What is on screen is from before the change from this moment, not from when it is asked for.
+    setRefreshing(true);
     const go = () => {
-      if (!live.current || document.visibilityState !== 'visible') return;
-      ask(id, null, () => {});
+      if (!live.current) return;
+      // A hidden tab asks when it is looked at again.
+      if (document.visibilityState !== 'visible') {
+        document.addEventListener('visibilitychange', go, { once: true });
+        return;
+      }
+      load(id);
     };
     const wait = REFRESH_EVERY_MS - (Date.now() - lastAsk.current);
-    if (wait <= 0) {
-      go();
-      return;
-    }
-    const t = setTimeout(go, wait);
-    return () => clearTimeout(t);
-  }, [updatedAt, status, sessionId, ask]);
+    let t: ReturnType<typeof setTimeout> | null = null;
+    if (wait <= 0) go();
+    else t = setTimeout(go, wait);
+    return () => {
+      if (t !== null) clearTimeout(t);
+      document.removeEventListener('visibilitychange', go);
+    };
+  }, [updatedAt, status, sessionId, load]);
 
   const showEarlier = useCallback(() => {
     const low = merged.lowest;
     if (!sessionId || low === null || low <= 0) return;
     setLoadingEarlier(true);
     setEarlierFailed(false);
+    // Asking for earlier turns takes the place of a wait for the newest, which is asked again after.
+    const newestToo = newestOut.current;
     ask(sessionId, low, (arrived) => {
       setLoadingEarlier(false);
       setEarlierFailed(!arrived);
+      if (newestToo) load(sessionId);
     });
-  }, [sessionId, merged.lowest, ask]);
+  }, [sessionId, merged.lowest, ask, load]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
   // A page that says the conversation has no turns is told apart from one still being fetched.
   const shown: ConversationState = state === 'ready' && merged.total === 0 ? 'empty' : state;
-  return { state: shown, merged, askedAt, loadingEarlier, earlierFailed, showEarlier, retry };
+  return { state: shown, merged, askedAt, loadingEarlier, earlierFailed, showEarlier, retry, made: made && made.session_id === sessionId ? made : null, refused, refreshing, behind };
 }

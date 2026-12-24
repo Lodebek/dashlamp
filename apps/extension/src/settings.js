@@ -5,11 +5,15 @@
  * The disclosure above the form says what is read and kept before anything is read. Nothing is
  * fetched until the person presses "Allow access and connect" and the browser grants access.
  */
+import { permissionsFor } from './lib/chat-access.js';
+import { browserName, chatSettings, lastSent } from './lib/chat-store.js';
+import { SEND_TROUBLE_TEXT } from './lib/chat-upload.js';
 import { h, icon, mark } from './lib/dom.js';
 import { SIGN_IN_PATH } from './lib/open.js';
 import { TROUBLE_TEXT } from './lib/queue.js';
 import { describePatterns, hostOf, mayAsk, parseSiteAddress, permissionPattern } from './lib/site.js';
 import { load } from './lib/store.js';
+import { SITES } from './sites/index.js';
 import { ago, sessions } from './lib/words.js';
 
 /** @typedef {import('./lib/store.js').Reading} Reading */
@@ -28,7 +32,7 @@ for (const li of document.querySelectorAll('.facts li')) {
   li.prepend(icon(/** @type {any} */ (li.getAttribute('data-icon')), 18));
 }
 $('address-hint').textContent = `The address you open DashLamp at. This version can connect to ${describePatterns()}.`;
-$('version').textContent = `DashLamp Light ${chrome.runtime.getManifest().version}`;
+$('version').textContent = `DashLamp ${chrome.runtime.getManifest().version}`;
 
 /** @param {string} text @param {'info' | 'good' | 'bad'} [tone] */
 function say(text, tone = 'info') {
@@ -153,7 +157,65 @@ $('remove').addEventListener('click', async () => {
   );
 });
 
-chrome.storage.onChanged.addListener(() => void paint());
+// Chat tabs: one checkbox per site, checked while that site's tabs are shown.
+const siteBoxes = new Map();
+for (const site of SITES) {
+  const box = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', id: `site-${site.id}` }));
+  siteBoxes.set(site.id, box);
+  $('chat-sites').append(h('label', { class: 'site' }, box, h('span', {}, `Show ${site.name} tabs in my Queue`, h('span', { class: 'hint' }, ` ${site.hosts[0]}`))));
+  box.addEventListener('change', () => {
+    const on = box.checked;
+    // Asked straight from the click: the browser shows its own prompt naming the site.
+    const asked = on ? chrome.permissions.request(/** @type {any} */ (permissionsFor(site))) : Promise.resolve(true);
+    box.disabled = true;
+    void asked
+      .then(async (granted) => {
+        if (!granted) return { ok: false, message: `Access was not allowed, so ${site.name} stays off.` };
+        return chrome.runtime.sendMessage({ type: on ? 'chat-on' : 'chat-off', site: site.id });
+      })
+      .catch((/** @type {unknown} */ err) => ({ ok: false, message: err instanceof Error ? err.message : String(err) }))
+      .then(async (/** @type {any} */ res) => {
+        box.disabled = false;
+        await paintChat();
+        if (!res?.ok) $('chat-status').textContent = res?.message ?? 'Something went wrong. Please try again.';
+      });
+  });
+}
+
+const nameInput = /** @type {HTMLInputElement} */ ($('device-name'));
+$('name-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  /** @type {any} */
+  const res = await chrome.runtime.sendMessage({ type: 'chat-name', name: nameInput.value }).catch(() => null);
+  await paintChat();
+  $('chat-status').textContent = res?.ok ? 'Name saved.' : (res?.message ?? 'Something went wrong. Please try again.');
+});
+
+async function paintChat() {
+  const [saved, chat, sent] = await Promise.all([load(), chatSettings(), lastSent()]);
+  $('chat-first').hidden = !!saved.site;
+  let on = 0;
+  for (const site of SITES) {
+    const box = siteBoxes.get(site.id);
+    box.checked = !!chat.sites[site.id];
+    box.disabled = !saved.site;
+    if (box.checked) on++;
+  }
+  if (document.activeElement !== nameInput) nameInput.value = chat.deviceName;
+  $('name-hint').textContent = `Rows read "${browserName()} on ${chat.deviceName}".`;
+  $('chat-status').textContent = !on || !sent
+    ? ''
+    : sent.ok
+      ? `Sent to your Queue ${ago(sent.at)}: ${sent.count === 1 ? '1 tab' : `${sent.count} tabs`}.`
+      : `Not sent ${ago(sent.at)}: ${SEND_TROUBLE_TEXT[sent.reason ?? 'unreachable']}.`;
+}
+
+chrome.storage.onChanged.addListener((_, area) => {
+  if (area !== 'local') return;
+  void paint();
+  void paintChat();
+});
+void paintChat();
 void paint().then(() => {
   if (connected.hidden) input.focus();
 });

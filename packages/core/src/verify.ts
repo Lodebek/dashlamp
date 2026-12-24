@@ -82,7 +82,7 @@ function reject(reason: ReplyRejection, detail: string): VerifyResult {
 export async function verifyReply(signed: unknown, ctx: VerifyContext): Promise<VerifyResult> {
   // 1. Shape and version.
   if (!isPlainObject(signed)) return reject('malformed', 'not an object');
-  const keys = Object.keys(signed);
+  const keys = Object.keys(signed).filter((k) => k !== 'proof');
   if (keys.length !== SIGNED_REPLY_KEYS.length || !SIGNED_REPLY_KEYS.every((k) => keys.includes(k))) {
     return reject('malformed', 'expected exactly envelope and signature');
   }

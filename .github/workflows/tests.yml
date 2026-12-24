@@ -1,8 +1,8 @@
 name: Tests
 
 # Builds everything, type-checks it and runs every unit suite on Linux and on Windows.
-# The both-ends workflow tests (packages/e2e) are not run here: they drive a real browser and a
-# real coding agent, and make model calls.
+# Most both-ends tests (packages/e2e) are not run here: they drive a real coding agent and make
+# model calls. The public demonstration's test needs only a browser, so it runs on Linux.
 
 on:
   push:
@@ -40,3 +40,8 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
+      - name: Public demonstration, in a real browser
+        if: runner.os == 'Linux'
+        env:
+          DASHLAMP_E2E: '1'
+        run: npm run e2e -w @dashlamp/e2e -- test/demo.test.ts

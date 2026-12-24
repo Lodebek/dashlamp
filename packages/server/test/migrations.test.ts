@@ -26,6 +26,15 @@ const TABLES = [
   'push_subscriptions',
   'conversation_requests',
   'conversation_pages',
+  'made_lists',
+  'file_requests',
+  'file_chunks',
+  'drop_requests',
+  'drop_chunks',
+  'start_requests',
+  'folder_lists',
+  'pc_asks',
+  'browser_tabs',
 ];
 
 let db: PgliteDb;
@@ -171,6 +180,14 @@ describe('row-level security is on everywhere', () => {
     expect(grants.rows.map((g) => g.table_name)).not.toContain('push_subscriptions');
     expect(grants.rows.map((g) => g.table_name)).not.toContain('conversation_requests');
     expect(grants.rows.map((g) => g.table_name)).not.toContain('conversation_pages');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('made_lists');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('file_requests');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('file_chunks');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('drop_requests');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('drop_chunks');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('start_requests');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('folder_lists');
+    expect(grants.rows.map((g) => g.table_name)).not.toContain('pc_asks');
   });
 
   it('never lets authenticated read secret hashes or relayed payloads', async () => {
@@ -185,6 +202,7 @@ describe('row-level security is on everywhere', () => {
     expect(readable.some((c) => c.startsWith('pairing_codes.'))).toBe(false);
     expect(readable.some((c) => c.startsWith('push_subscriptions.'))).toBe(false);
     expect(readable.some((c) => c.startsWith('conversation_'))).toBe(false);
+    expect(readable.some((c) => c.startsWith('made_') || c.startsWith('file_'))).toBe(false);
   });
 });
 

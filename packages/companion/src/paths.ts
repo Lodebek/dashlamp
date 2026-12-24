@@ -12,6 +12,10 @@ export const FILES = {
   cache: 'cache.json',
   log: 'companion.log',
   pipeName: 'pipe-name.json',
+  folders: 'folders.json',
+  starts: 'starts.json',
+  drops: 'drops.json',
+  pcKeys: 'pc-keys.json',
 } as const;
 
 /** The state directory: DASHLAMP_HOME, or ~/.dashlamp. */

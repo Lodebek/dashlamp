@@ -1,11 +1,14 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { moveStep, startMove, type Move } from '@/lib/back-to-queue';
 import { watchInstallPrompt } from '@/lib/install';
 import { workerRegistration } from '@/lib/push-client';
 
 let checkedFirstPage = false;
+/** The longest the app stays without input if the move never finishes. */
+const MOVE_LIMIT_MS = 8_000;
 const STARTED = 'dashlamp-app-started';
 
 /**
@@ -13,16 +16,24 @@ const STARTED = 'dashlamp-app-started';
  *
  * 1. Back goes to the Queue. If this page is the first app page this tab or launch has shown (opened
  *    from a notification or a link), the Queue is put underneath it, so the Back button returns to
- *    the Queue instead of leaving the app.
+ *    the Queue instead of leaving the app. `onMoving` is true while that is under way.
  * 2. Keeps the browser's one-tap install offer for the Settings page.
  * 3. Registers the worker once per page load (Chrome offers to install an app that has one) and
  *    asks it to update on load and each time the app returns to the screen.
  */
-export function AppKeeper() {
+export function AppKeeper({ onMoving }: { onMoving: (moving: boolean) => void }) {
   const router = useRouter();
   const pathname = usePathname() ?? '/app';
-  /** Where the person was going, while the Queue is being put underneath it. */
-  const pending = useRef<string | null>(null);
+  /** The move that puts the Queue underneath the page the person was going to (lib/back-to-queue.ts). */
+  const move = useRef<Move>(null);
+  const [moving, setMoving] = useState(false);
+
+  useEffect(() => {
+    onMoving(moving);
+    if (!moving) return;
+    const limit = setTimeout(() => onMoving(false), MOVE_LIMIT_MS);
+    return () => clearTimeout(limit);
+  }, [moving, onMoving]);
 
   useEffect(() => {
     watchInstallPrompt();
@@ -54,19 +65,18 @@ export function AppKeeper() {
     } catch {
       first = window.history.length <= 1;
     }
-    if (!first || pathname === '/app') return;
-    const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    pending.current = here;
+    move.current = startMove(first, pathname, `${window.location.pathname}${window.location.search}${window.location.hash}`);
+    if (!move.current) return;
+    setMoving(true);
     router.replace('/app');
   }, [pathname, router]);
 
   // Once the Queue is in place, go forward to the page that was asked for: Back then lands on the Queue.
   useEffect(() => {
-    if (pending.current && pathname === '/app') {
-      const to = pending.current;
-      pending.current = null;
-      router.push(to);
-    }
+    const next = moveStep(move.current, pathname);
+    move.current = next.move;
+    if (next.push) router.push(next.push);
+    if (!next.move) setMoving(false);
   }, [pathname, router]);
 
   return null;

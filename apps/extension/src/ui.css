@@ -523,3 +523,31 @@ details.change summary[hidden] {
 [hidden] {
   display: none !important;
 }
+
+/* Chat tabs */
+.popup .chatline {
+  margin: 0;
+  padding: 0 0.85rem 0.6rem;
+  font-size: 0.75rem;
+  color: var(--ink-2);
+}
+.sites {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.site {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+.site input:disabled + span {
+  opacity: 0.55;
+}
+#name-form input {
+  flex: 1 1 12rem;
+}

@@ -210,6 +210,17 @@ describe('a conversation request, end to end', () => {
     expect(hh.cloud.conversationUploads).toHaveLength(1);
   });
 
+  it('says which request a page answers, and answers a second one made in the same second', async () => {
+    const { hh, sessionId } = await start();
+    const now = Math.floor(Date.now() / 1000);
+    for (const seq of [41, 42]) {
+      hh.cloud.conversationRequests = [{ session_id: sessionId, before: null, requested_at: now, seq }];
+      await hh.daemon.handleCommand({ t: 'cmd', cmd: 'sync' });
+      await waitFor(() => hh.cloud.conversationUploads.length === seq - 40, 8000, 'the sealed page to arrive');
+    }
+    expect((hh.cloud.conversationUploads as { page: { answers?: number } }[]).map((u) => u.page.answers)).toEqual([41, 42]);
+  });
+
   it('uploads nothing when sharing conversations is turned off', async () => {
     const { hh, sessionId } = await start({ share_conversation: false });
     await requestAndSync(hh, sessionId);

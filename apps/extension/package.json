@@ -1,12 +1,13 @@
 {
   "name": "@dashlamp/extension",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "DashLamp Light: a toolbar light for Chrome and Edge showing how many of your sessions need you. Plain ES modules in src/, no build step; src/ is exactly the store package.",
+  "description": "DashLamp for Chrome and Edge: a toolbar light showing how many of your sessions need you, and your AI chat tabs in your Queue. Plain ES modules in src/, no build step; src/ is exactly the store package.",
   "license": "MIT",
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "vendor": "node scripts/vendor-scrub.mjs",
     "zip": "node store/build-zip.mjs",
     "dev-build": "node scripts/dev-build.mjs",
     "icons": "node scripts/make-icons.mjs"

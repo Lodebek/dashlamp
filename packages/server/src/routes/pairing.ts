@@ -15,6 +15,7 @@
 import { CAPS, capText, mintToken, normalizePairingCode, sanitizeLine, sha256Hex } from '@dashlamp/core';
 import type { PairApprovedResponse, PairClaimResponse, PairLookupResponse, PairStartResponse } from '../api-types.js';
 import { requireUser } from '../auth/guards.js';
+import { requireActionCheck } from '../lock.js';
 import type { Ctx } from '../context.js';
 import { pairingCodeKey } from '../crypto.js';
 import { approvePairing, insertPc, insertToken } from '../data/devices.js';
@@ -140,6 +141,7 @@ export async function pairApprove(ctx: Ctx): Promise<Response> {
   const user = await requireUser(ctx);
   const body = expectObject(await readJsonBody(ctx.request, svc.config.maxBodyBytes), ['code', 'confirm', 'name']);
   const confirm = optBool(body, 'confirm') ?? false;
+  if (confirm) await requireActionCheck(ctx, user.userId, body); // trusting a new device
   // The name the person wants the PC known by, instead of the one the PC proposed. Checked by the
   // same rule as the PC's own (pairStart). Only used when confirming; the lookup always shows what
   // the PC sent, so the person can tell which PC is asking.

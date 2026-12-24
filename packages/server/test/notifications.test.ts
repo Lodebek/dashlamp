@@ -219,7 +219,7 @@ describe('who is told, and when', () => {
     const s = session({ title: 'Fix the login page' });
     const w = ask(s.session_id, 'SECRET-QUESTION-TEXT: which database password?');
     const res = await syncOk(h, pc, true, [s], [w]);
-    expect(Object.keys(res.body).sort()).toEqual(['conversation_requests', 'events', 'looking_for_seconds', 'mark', 'mark_key', 'ok', 'pc_device_id', 'phones', 'read_marks', 'replies', 'rules', 'server_time']);
+    expect(Object.keys(res.body).sort()).toEqual(['conversation_requests', 'events', 'file_requests', 'looking_for_seconds', 'mark', 'mark_key', 'ok', 'pc_device_id', 'phones', 'read_marks', 'replies', 'rules', 'server_time']);
 
     const got = service.for(sub);
     expect(got).toHaveLength(1);

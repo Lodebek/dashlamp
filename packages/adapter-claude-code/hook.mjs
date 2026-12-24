@@ -8,6 +8,7 @@
 // waits for one answer and prints exactly what Claude Code expects for that event.
 //
 // Rules this file keeps:
+// - A run with nobody at it (see unattended) is left completely alone.
 // - Node built-ins only, so it starts fast.
 // - Fail open: if the companion is not running, does not answer, or answers something that
 //   does not fit the event, exit 0 and print nothing. Claude Code then behaves as if no hook ran.
@@ -72,6 +73,24 @@ function pipePath() {
   } catch {
     return null;
   }
+}
+
+/**
+ * True for a Claude Code run with nobody at it: print mode (`claude -p`), piped input, a tool or SDK
+ * that starts Claude by itself. Claude Code tells every hook which it is in
+ * CLAUDE_CODE_SESSION_ATTENDED ("0" for these, "1" in a terminal or an editor panel), and sets it
+ * afresh for a child process, so a run started by a session does not inherit that session's "1".
+ * Measured December 23, 2026 with Claude Code 2.1.358. Where the variable is missing, an "sdk-"
+ * entry point means the same.
+ *
+ * A long-lived print-mode session looks exactly like a one-shot to a hook, so a host that wants such
+ * a session connected says so with DASHLAMP_CONNECT=1.
+ */
+function unattended(env) {
+  if (env.DASHLAMP_CONNECT === '1') return false;
+  const attended = env.CLAUDE_CODE_SESSION_ATTENDED;
+  if (attended !== undefined && attended !== '') return attended === '0';
+  return String(env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk-');
 }
 
 function parseArgs(argv) {
@@ -196,6 +215,8 @@ function readStdinJson() {
 }
 
 function main() {
+  // Before anything else: no pipe, no session listed, nothing held, nothing printed.
+  if (unattended(process.env)) return finish(0);
   const args = parseArgs(process.argv.slice(2));
   const known = ['SessionStart', 'UserPromptSubmit', 'Stop', 'PermissionRequest', 'PreToolUse', 'AskUserQuestion', 'Notification', 'SessionEnd'];
   if (!known.includes(args.event)) return finish(0);

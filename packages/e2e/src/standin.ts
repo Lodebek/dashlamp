@@ -20,7 +20,7 @@ export interface HookCall {
 
 export function hookCall(home: string, event: string, payload: object, extra: string[] = []): HookCall {
   const child = spawn(process.execPath, [HOOK, event, ...extra, '--max-wait', '600', '--dashlamp-hook'], {
-    env: { ...process.env, DASHLAMP_HOME: home, DASHLAMP_PIPE: '' },
+    env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: '1', DASHLAMP_HOME: home, DASHLAMP_PIPE: '' },
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
   });

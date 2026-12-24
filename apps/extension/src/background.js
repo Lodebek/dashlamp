@@ -12,12 +12,17 @@
  * and writes back. There are no timers, no open connections and no keep-alive tricks; between
  * alarms the browser is free to stop it.
  *
- * What it never does: sign or send a reply, read or change any web page (there are no content
- * scripts), contact any site but the one the person connected, or load code from anywhere.
+ * Chat tabs (lib/chat-worker.js) is off until the person switches a chat site on in settings. Then
+ * a small content script (chat/watch.js) on that site reports whether a reply is being written and
+ * the tab's title, and that, never page content, is sent to the person's own DashLamp site.
+ *
+ * What it never does: sign or send a reply, change any web page, read a conversation, contact any
+ * site but the one the person connected, or load code from anywhere.
  *
  * Later, the site may push changes instead of being asked every minute. A push handler would call
  * refresh() exactly as the alarm does; nothing else here would change.
  */
+import * as chatTabsWorker from './lib/chat-worker.js';
 import { show } from './lib/light.js';
 import { clearAll, sessionOf, settle } from './lib/notify.js';
 import { QUEUE_PATH, SIGN_IN_PATH, openPage, sessionPath } from './lib/open.js';
@@ -162,18 +167,26 @@ async function connectNow(origin) {
   if (saved.site !== origin) {
     if (saved.site) {
       await clearAll();
+      await chatTabsWorker.clearRemote();
       await chrome.permissions.remove({ origins: [permissionPattern(saved.site)] }).catch(() => false);
     }
+    // Which chat sites are on is the person's choice about this browser, not about one DashLamp site.
+    const { chat } = await chrome.storage.local.get('chat');
     await wipe();
     await save({ site: origin });
+    if (chat) await chrome.storage.local.set({ chat });
   }
   await ensureAlarm();
-  return { ok: true, reading: await refreshNow() };
+  const reading = await refreshNow();
+  await chatTabsWorker.reconcile();
+  await chatTabsWorker.send();
+  return { ok: true, reading };
 }
 
 /** "Remove access": forgets the site and everything kept about it, and gives the access back. */
 async function forgetNow() {
   const saved = await load();
+  await chatTabsWorker.turnAllOff();
   await wipe();
   await chrome.alarms.clear(ALARM);
   await clearAll();
@@ -218,23 +231,44 @@ async function openFromNotification(/** @type {string} */ notificationId) {
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   void ensureAlarm().then(refresh);
+  void serial(chatTabsWorker.reconcile);
   // First run: the settings page explains what the extension reads before anything is read.
   if (reason === 'install') void chrome.runtime.openOptionsPage();
 });
 chrome.runtime.onStartup.addListener(() => {
   void ensureAlarm().then(refresh);
+  void serial(chatTabsWorker.onStart);
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === ALARM) void tick();
+  if (alarm.name !== ALARM) return;
+  void tick();
+  void serial(chatTabsWorker.onAlarm);
 });
 // Access given or taken away in the browser's own extension settings shows at once.
 chrome.permissions.onAdded.addListener(() => void refresh());
-chrome.permissions.onRemoved.addListener(() => void refresh());
+chrome.permissions.onRemoved.addListener(() => {
+  void serial(chatTabsWorker.reconcile);
+  void refresh();
+});
 chrome.notifications.onClicked.addListener((id) => void openFromNotification(id));
 
+// Watched chat tabs that close or go elsewhere leave the list.
+chrome.tabs.onRemoved.addListener((tab) => void serial(() => chatTabsWorker.onGone((n) => n === tab)));
+chrome.tabs.onReplaced.addListener((added, removed) => void serial(() => chatTabsWorker.onGone((n) => n === removed)));
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.url !== undefined || info.status === 'loading') void serial(() => chatTabsWorker.onMoved(tabId, tab.url));
+});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  // Only this extension's own pages (the popup and settings) talk to it.
   if (sender.id !== chrome.runtime.id || typeof msg !== 'object' || msg === null) return false;
+  // A watched chat tab may say one thing: what it is doing.
+  if (msg.type === 'chat-state') {
+    const tab = sender.tab?.id;
+    if (tab !== undefined && !sender.frameId) void serial(() => chatTabsWorker.onReport(msg, tab));
+    return false;
+  }
+  // Everything else is for this extension's own pages (the popup and settings) only.
+  if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return false;
   /** @type {Promise<unknown>} */
   let work;
   switch (msg.type) {
@@ -249,6 +283,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       break;
     case 'open':
       work = openOnSite(String(msg.path));
+      break;
+    case 'chat-on':
+      work = serial(() => chatTabsWorker.turnOn(String(msg.site)));
+      break;
+    case 'chat-off':
+      work = serial(() => chatTabsWorker.turnOff(String(msg.site)));
+      break;
+    case 'chat-name':
+      work = serial(() => chatTabsWorker.rename(String(msg.name)));
       break;
     default:
       return false;

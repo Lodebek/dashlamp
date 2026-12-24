@@ -1,7 +1,9 @@
 'use client';
 
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
+import type { MadeFile } from '@/lib/core';
+import { fileNamedBy, openableByName, splitBarePaths } from '@/lib/file-links';
 import { formatCount } from '@/lib/time';
 import { CopyButton } from './CopyButton';
 import { Icon } from './icons';
@@ -35,27 +37,74 @@ export function parseBlocks(text: string): Block[] {
   return blocks;
 }
 
-/** Inline code, **bold**, and the scrubber's "[removed: ...]" markers. Nothing here becomes a link or HTML. */
-function renderInline(text: string): ReactNode[] {
-  const parts = text.split(/(`[^`\n]+`|\[removed: [^\]\n]+\]|\*\*[^*\n]+\*\*)/g);
+/** The files made in this session, so a path naming one can open it. */
+export interface FileLinks {
+  files: readonly MadeFile[];
+  onOpen: (file: MadeFile) => void;
+}
+interface Links {
+  byName: Map<string, MadeFile>;
+  onOpen: (file: MadeFile) => void;
+}
+
+/** A path that names a made file, shown as that file's name. Long press or right-click shows the path. */
+function FileLink({ path, file, onOpen }: { path: string; file: MadeFile; onOpen: (file: MadeFile) => void }) {
+  const [full, setFull] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        data-file-link
+        title={path}
+        onClick={() => onOpen(file)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setFull((v) => !v);
+        }}
+        className="inline font-medium text-accent underline decoration-accent/50 underline-offset-2 wrap-anywhere hover:decoration-accent"
+      >
+        {file.name}
+      </button>
+      {full ? <span className="font-mono text-[0.8125rem] text-ink-2"> ({path})</span> : null}
+    </>
+  );
+}
+
+/**
+ * Inline code, **bold**, and the scrubber's "[removed: ...]" markers. The only things that become
+ * links are paths naming a file made in this session; nothing here becomes HTML or a web address.
+ */
+function renderInline(text: string, links?: Links): ReactNode[] {
+  const parts = text.split(/(\[[^\]\n]+\]\([^)\n]+\)|`[^`\n]+`|\[removed: [^\]\n]+\]|\*\*[^*\n]+\*\*)/g);
   return parts.map((part, i) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={i} className="font-semibold">
-          {part.slice(2, -2)}
+          {renderInline(part.slice(2, -2), links)}
         </strong>
       );
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      const inside = part.slice(1, -1);
+      const file = links ? fileNamedBy(inside, links.byName) : undefined;
+      if (file) return <FileLink key={i} path={inside} file={file} onOpen={links!.onOpen} />;
       return (
         <code key={i} className="rounded-md bg-surface-2 px-1 py-0.5 font-mono text-[0.875em] ring-1 ring-line ring-inset">
-          {part.slice(1, -1)}
+          {inside}
         </code>
       );
     }
     const redacted = part.match(/^\[removed: ([^\]]+)\]$/);
     if (redacted) return <Redaction key={i} reason={redacted[1] ?? 'secret'} />;
-    return part;
+    const target = part.match(/^\[[^\]\n]+\]\(([^)\n]+)\)$/);
+    if (target && links) {
+      const file = fileNamedBy(target[1]!, links.byName);
+      if (file) return <FileLink key={i} path={target[1]!} file={file} onOpen={links.onOpen} />;
+    }
+    if (!links) return part;
+    return splitBarePaths(part, links.byName).map((p, n) =>
+      p.file ? <FileLink key={`${i}-${n}`} path={p.text} file={p.file} onOpen={links.onOpen} /> : <Fragment key={`${i}-${n}`}>{p.text}</Fragment>,
+    );
   });
 }
 
@@ -112,16 +161,18 @@ export interface AgentTextProps {
   className?: string;
   /** Text appended by the PC when it cut the message at the upload cap. */
   truncatedAtSource?: boolean;
+  /** Files made in this session: paths naming one become links to it. */
+  fileLinks?: FileLinks | undefined;
 }
 
 /** Prose, line by line: "# heading" lines become bold lines, everything else is kept as written. */
-function renderProse(text: string): ReactNode[] {
+function renderProse(text: string, links?: Links): ReactNode[] {
   return text.split('\n').map((line, i, all) => {
     const heading = line.match(/^#{1,4}\s+(.*)$/);
     const end = i < all.length - 1 ? '\n' : '';
     return (
       <span key={i} className={heading ? 'font-semibold' : undefined}>
-        {renderInline(heading ? (heading[1] ?? '') : line)}
+        {renderInline(heading ? (heading[1] ?? '') : line, links)}
         {end}
       </span>
     );
@@ -133,7 +184,8 @@ function renderProse(text: string): ReactNode[] {
  * in monospace. Wraps everywhere, so nothing pushes the page sideways; code blocks scroll inside
  * themselves. Long output collapses with "Show all".
  */
-export function AgentText({ text, collapseAt = 600, className, truncatedAtSource }: AgentTextProps) {
+export function AgentText({ text, collapseAt = 600, className, truncatedAtSource, fileLinks }: AgentTextProps) {
+  const links = fileLinks?.files.length ? { byName: openableByName(fileLinks.files), onOpen: fileLinks.onOpen } : undefined;
   const [expanded, setExpanded] = useState(false);
   const regionId = useId();
   const long = text.length > collapseAt + 80;
@@ -163,7 +215,7 @@ export function AgentText({ text, collapseAt = 600, className, truncatedAtSource
             <CodeBlock key={i} text={b.text} label={b.lang || undefined} />
           ) : (
             <p key={i} className="wrap-anywhere whitespace-pre-wrap">
-              {renderProse(b.text)}
+              {renderProse(b.text, links)}
             </p>
           ),
         )}

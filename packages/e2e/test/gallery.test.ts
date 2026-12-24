@@ -536,7 +536,7 @@ describe.skipIf(!ON)('session page shots', () => {
     await m.page.goto(`${WEB}/app`);
     await m.page.locator('a[href^="/app/session/"]').filter({ hasText: 'SHOT-B' }).first().click();
     await m.page.waitForURL(/\/app\/session\//, { timeout: 30_000 });
-    await m.page.getByText('Answer on E2E PC').waitFor({ timeout: 60_000 });
+    await m.page.getByText('Not connected yet').waitFor({ timeout: 60_000 });
     await sleep(1500);
     await m.page.screenshot({ path: path.join(OUT, '16-session-dark.png') });
     await m.page.goto(`${WEB}/app`);

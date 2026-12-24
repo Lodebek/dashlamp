@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "DashLamp Light",
+  "name": "DashLamp",
   "short_name": "DashLamp",
-  "version": "0.1.0",
-  "description": "Shows in your toolbar how many of your AI coding sessions are waiting for you, read from your own DashLamp site.",
+  "version": "0.2.0",
+  "description": "A toolbar count of AI sessions waiting for you, and, if you choose, your AI chat tabs in your DashLamp Queue.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/lamp-16.png",
@@ -28,5 +28,13 @@
     "type": "module"
   },
   "permissions": ["storage", "alarms", "notifications"],
-  "optional_host_permissions": ["https://*.amplify.app/*"]
+  "optional_permissions": ["scripting"],
+  "optional_host_permissions": [
+    "https://*.amplify.app/*",
+    "https://claude.ai/*",
+    "https://chatgpt.com/*",
+    "https://gemini.google.com/*",
+    "https://grok.com/*",
+    "https://www.meta.ai/*"
+  ]
 }

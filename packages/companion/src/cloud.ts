@@ -4,6 +4,35 @@ import { isPlainObject } from './fsutil.js';
 
 export type FetchLike = typeof fetch;
 
+/** Why a call never got an answer. Codes and names from Node only: never an address, a token or any text. */
+export interface NetworkCause {
+  kind: 'timeout' | 'dns' | 'reset' | 'refused' | 'unreachable' | 'tls' | 'other';
+  error_name: string;
+  error_code: string;
+}
+
+export function networkCause(e: unknown): NetworkCause {
+  const err = e as { name?: unknown; code?: unknown; cause?: { name?: unknown; code?: unknown; errors?: { code?: unknown }[] } } | null;
+  const word = (v: unknown): string => (typeof v === 'string' && /^[A-Za-z0-9_]{2,60}$/.test(v) ? v : '');
+  const error_name = word(err?.cause?.name) || word(err?.name);
+  const error_code = word(err?.cause?.code) || word(err?.cause?.errors?.[0]?.code) || word(err?.code);
+  const all = `${word(err?.name)} ${error_name} ${error_code}`;
+  const kind = /TimeoutError|AbortError|TIMEOUT|ETIMEDOUT|Timeout/.test(all)
+    ? 'timeout'
+    : /ENOTFOUND|EAI_/.test(all)
+      ? 'dns'
+      : /ECONNRESET|EPIPE|ECONNABORTED|UND_ERR_SOCKET/.test(all)
+        ? 'reset'
+        : /ECONNREFUSED/.test(all)
+          ? 'refused'
+          : /ENETUNREACH|EHOSTUNREACH|ENETDOWN|EADDRNOTAVAIL/.test(all)
+            ? 'unreachable'
+            : /CERT|TLS|SSL|EPROTO/.test(all)
+              ? 'tls'
+              : 'other';
+  return { kind, error_name, error_code };
+}
+
 export class CloudError extends Error {
   constructor(
     readonly code: string,
@@ -35,7 +64,20 @@ export interface RawSyncResponse {
   conversation_requests: unknown[];
   /** Read and unread requests from a phone. Empty from a server that does not send them. */
   read_marks: unknown[];
+  /** Files a device is waiting to open. Empty from a server that does not send them. */
+  file_requests?: unknown[];
+  /** Signed starts from a device, waiting for this PC (starts.ts). */
+  start_requests?: unknown[];
+  /** Files a device is adding to a session, waiting for this PC (drops.ts). */
+  drop_requests?: unknown[];
+  /** Signed requests to end a session or show the code (asks.ts). */
+  ask_requests?: unknown[];
 }
+
+export type RawStartsResponse = Pick<
+  RawSyncResponse,
+  'phones' | 'phones_present' | 'mark' | 'mark_key' | 'looking_for_seconds' | 'replies' | 'conversation_requests' | 'file_requests' | 'drop_requests' | 'ask_requests'
+> & { start_requests: unknown[] };
 
 export interface RawRepliesResponse {
   server_time: number | null;
@@ -72,6 +114,8 @@ function readMarkKey(v: unknown): string | null {
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** A chunk of a file is about 700 KB, which a slow upload link needs longer for. */
+const CHUNK_TIMEOUT_MS = 60_000;
 /** A server cannot make the PC hold more than this in memory from one response. */
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -79,14 +123,19 @@ export interface CloudClientOptions {
   fetch?: FetchLike;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  /** Told about a call that got no answer: what was being done, why, and how many in a row have failed. */
+  onNetworkError?: (info: NetworkCause & { call: string; ms: number; in_a_row: number }) => void;
 }
 
 export class CloudClient {
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
+  private readonly onNetworkError: CloudClientOptions['onNetworkError'];
+  private failedInARow = 0;
 
   constructor(opts: CloudClientOptions = {}) {
+    this.onNetworkError = opts.onNetworkError;
     this.fetchImpl = opts.fetch ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxBytes = opts.maxResponseBytes ?? MAX_RESPONSE_BYTES;
@@ -109,12 +158,81 @@ export class CloudClient {
       looking_for_seconds: readLookingFor(j.looking_for_seconds),
       conversation_requests: arr('conversation_requests'),
       read_marks: arr('read_marks'),
+      file_requests: arr('file_requests'),
+      start_requests: arr('start_requests'),
+      drop_requests: arr('drop_requests'),
+      ask_requests: arr('ask_requests'),
+    };
+  }
+
+  /**
+   * POST /api/v1/pc/starts: collects and answers sessions asked for by a device, and nothing else.
+   * Used when this PC is not sharing what happens at the desk, so that nothing about it is sent.
+   */
+  async starts(
+    server: string,
+    token: string,
+    acks: readonly unknown[],
+    seenMark: number | null = null,
+    /** The sessions started from a device, which are listed even now. */
+    listed?: Pick<PcSyncRequest, 'sessions' | 'waits' | 'acks'>,
+    askAcks: readonly unknown[] = [],
+  ): Promise<RawStartsResponse> {
+    const j = await this.request(server, '/api/v1/pc/starts', { method: 'POST', token, body: { start_acks: acks, ...listed, ...(askAcks.length > 0 ? { ask_acks: askAcks } : {}) }, seenMark });
+    const arr = (k: string): unknown[] => (Array.isArray(j[k]) ? (j[k] as unknown[]) : []);
+    return {
+      replies: arr('replies'),
+      conversation_requests: arr('conversation_requests'),
+      file_requests: arr('file_requests'),
+      drop_requests: arr('drop_requests'),
+      ask_requests: arr('ask_requests'),
+      phones: Array.isArray(j.phones) ? (j.phones as unknown[]) : [],
+      phones_present: Array.isArray(j.phones),
+      start_requests: Array.isArray(j.start_requests) ? (j.start_requests as unknown[]) : [],
+      mark: readMarkValue(j.mark),
+      mark_key: readMarkKey(j.mark_key),
+      looking_for_seconds: readLookingFor(j.looking_for_seconds),
     };
   }
 
   /** POST /api/v1/pc/conversation: one sealed page. The server cannot read it. */
   async uploadConversation(server: string, token: string, page: ConversationUpload): Promise<void> {
     await this.request(server, '/api/v1/pc/conversation', { method: 'POST', token, body: { page } });
+  }
+
+  /** POST /api/v1/pc/folders: the sealed list of folders this PC offers, or null to take it down. */
+  async uploadFolders(server: string, token: string, sealed: unknown): Promise<void> {
+    await this.request(server, '/api/v1/pc/folders', { method: 'POST', token, body: { sealed } });
+  }
+
+  /** POST /api/v1/pc/made-list: the sealed list of files a session made. */
+  async uploadMadeList(server: string, token: string, list: { session_id: string; sealed: unknown; signature?: string }): Promise<void> {
+    await this.request(server, '/api/v1/pc/made-list', { method: 'POST', token, body: { list } });
+  }
+
+  /** POST /api/v1/pc/file-chunk: one sealed chunk of a file a device asked for, or that it cannot be had. */
+  async uploadFileChunk(server: string, token: string, body: { chunk: unknown } | { unavailable: { session_id: string; file_id: string } }): Promise<void> {
+    await this.request(server, '/api/v1/pc/file-chunk', { method: 'POST', token, body, timeoutMs: CHUNK_TIMEOUT_MS });
+  }
+
+  /** POST /api/v1/pc/keys: the public halves of this PC's two keys. */
+  async uploadKeys(server: string, token: string, keys: unknown): Promise<void> {
+    await this.request(server, '/api/v1/pc/keys', { method: 'POST', token, body: { keys } });
+  }
+
+  /** GET /api/v1/pc/drops/:id: one send's sealed message and which chunks it has. */
+  async getDrop(server: string, token: string, requestId: string): Promise<Record<string, unknown>> {
+    return this.request(server, `/api/v1/pc/drops/${requestId}`, { method: 'GET', token });
+  }
+
+  /** GET one sealed chunk of a send. */
+  async getDropChunk(server: string, token: string, requestId: string, file: number, part: number): Promise<Record<string, unknown>> {
+    return this.request(server, `/api/v1/pc/drops/${requestId}/chunks/${file}/${part}`, { method: 'GET', token, timeoutMs: CHUNK_TIMEOUT_MS });
+  }
+
+  /** POST /api/v1/pc/drops/:id/done: added, or refused and why. The server then deletes the chunks. */
+  async finishDrop(server: string, token: string, requestId: string, answer: unknown): Promise<void> {
+    await this.request(server, `/api/v1/pc/drops/${requestId}/done`, { method: 'POST', token, body: answer });
   }
 
   async replies(server: string, token: string, seenMark: number | null = null): Promise<RawRepliesResponse> {
@@ -188,7 +306,7 @@ export class CloudClient {
   private async request(
     server: string,
     route: string,
-    opts: { method: 'GET' | 'POST'; token?: string; body?: unknown; seenMark?: number | null },
+    opts: { method: 'GET' | 'POST'; token?: string; body?: unknown; seenMark?: number | null; timeoutMs?: number },
   ): Promise<Record<string, unknown>> {
     const url = new URL(route, server);
     const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
@@ -197,20 +315,33 @@ export class CloudClient {
     if (opts.token) headers.authorization = `Bearer ${opts.token}`;
     if (opts.body !== undefined) headers['content-type'] = 'application/json';
     if (typeof opts.seenMark === 'number') headers[MARK_HEADER] = String(opts.seenMark);
+    const began = Date.now();
+    const noAnswer = (e: unknown): CloudError => {
+      if (e instanceof CloudError) return e;
+      const cause = networkCause(e);
+      const n = ++this.failedInARow;
+      // A PC that is off the network would otherwise fill its own log.
+      if (n <= 5 || n % 20 === 0) {
+        const call = route.startsWith('/api/v1/mark/') ? 'mark' : (route.split('/').pop() ?? '');
+        this.onNetworkError?.({ call, ...cause, ms: Date.now() - began, in_a_row: n });
+      }
+      return new CloudError(cause.kind === 'timeout' ? 'timeout' : 'network');
+    };
     let res: Response;
+    let text: string;
     try {
       res = await this.fetchImpl(url, {
         method: opts.method,
         headers,
         body: opts.body === undefined ? undefined : wrapBody(opts.body),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(Math.max(this.timeoutMs, opts.timeoutMs ?? 0)),
         redirect: 'error',
       });
+      text = await readLimited(res, this.maxBytes);
     } catch (e) {
-      const name = (e as { name?: string }).name;
-      throw new CloudError(name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network');
+      throw noAnswer(e);
     }
-    const text = await readLimited(res, this.maxBytes);
+    this.failedInARow = 0;
     let j: unknown;
     try {
       j = JSON.parse(text);

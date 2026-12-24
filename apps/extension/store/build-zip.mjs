@@ -1,6 +1,6 @@
 // Builds the zip to upload to the Chrome Web Store and to Microsoft Edge Add-ons (the same file).
 //
-//   npm run zip -w @dashlamp/extension         writes apps/extension/dist/dashlamp-light-<version>.zip
+//   npm run zip -w @dashlamp/extension         writes apps/extension/dist/dashlamp-<version>.zip
 //
 // The zip holds exactly the files under src/, manifest.json at its root, paths with forward
 // slashes. It refuses to build if the manifest names localhost or anything a store rejects.
@@ -12,6 +12,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { EXT_ROOT, SRC, packageFiles } from '../scripts/files.mjs';
+import { chatPatterns } from '../src/sites/index.js';
+
+/** The one kind of DashLamp site the store build may ask for. */
+const DASHLAMP_SITE = 'https://*.amplify.app/*';
+/** Granted at install. Anything more here is a new warning for everyone who installs or updates. */
+const INSTALL_PERMISSIONS = ['storage', 'alarms', 'notifications'];
+/** Asked for later, when the person switches on the thing that needs it. */
+const OPTIONAL_PERMISSIONS = ['scripting'];
 
 /** Problems a store would reject, or that must never ship. */
 export function checkManifest(/** @type {any} */ m) {
@@ -24,10 +32,16 @@ export function checkManifest(/** @type {any} */ m) {
   for (const key of ['key', 'update_url', 'content_scripts', 'externally_connectable', 'web_accessible_resources', 'host_permissions']) {
     if (key in m) problems.push(`"${key}" must not be in the store manifest`);
   }
-  const hosts = JSON.stringify(m.optional_host_permissions ?? []);
-  if (/localhost|127\.0\.0\.1|\[::1\]/.test(hosts)) problems.push('the store manifest must not name localhost');
-  const allowed = new Set(['storage', 'alarms', 'notifications']);
-  for (const p of m.permissions ?? []) if (!allowed.has(p)) problems.push(`permission "${p}" is not in the agreed list`);
+  // No host is granted at install ("host_permissions" and "content_scripts" are refused above), and
+  // the only hosts that can ever be asked for are the DashLamp site and the chat sites of src/sites.
+  const hosts = new Set([DASHLAMP_SITE, ...chatPatterns()]);
+  for (const h of m.optional_host_permissions ?? []) {
+    if (/localhost|127\.0\.0\.1|\[::1\]/.test(h)) problems.push('the store manifest must not name localhost');
+    else if (!hosts.has(h)) problems.push(`host "${h}" is neither the DashLamp site nor a chat site`);
+  }
+  for (const p of m.permissions ?? []) if (!INSTALL_PERMISSIONS.includes(p)) problems.push(`permission "${p}" is not in the agreed list`);
+  for (const p of m.optional_permissions ?? []) if (!OPTIONAL_PERMISSIONS.includes(p)) problems.push(`optional permission "${p}" is not in the agreed list`);
+  for (const size of ['16', '32', '48', '128']) if (!m.icons?.[size]) problems.push(`the ${size}px icon is missing`);
   return problems;
 }
 
@@ -91,7 +105,7 @@ export function buildZip(outFile) {
   const problems = checkManifest(manifest);
   if (problems.length) throw new Error(`The manifest is not ready for the stores:\n- ${problems.join('\n- ')}`);
   const files = packageFiles();
-  const target = outFile ?? join(EXT_ROOT, 'dist', `dashlamp-light-${manifest.version}.zip`);
+  const target = outFile ?? join(EXT_ROOT, 'dist', `dashlamp-${manifest.version}.zip`);
   const bytes = zip(files.map((name) => ({ name, data: readFileSync(join(SRC, ...name.split('/'))) })));
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, bytes);

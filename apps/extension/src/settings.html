@@ -4,22 +4,22 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>DashLamp Light settings</title>
+    <title>DashLamp settings</title>
     <link rel="stylesheet" href="ui.css" />
     <script type="module" src="settings.js"></script>
   </head>
   <body class="page">
     <main class="wrap">
-      <span class="brandline" id="brand">DashLamp Light</span>
+      <span class="brandline" id="brand">DashLamp</span>
       <h1>Connect your DashLamp site</h1>
       <p class="lede">This light sits in your browser's toolbar and shows how many of your AI sessions are waiting for you. Clicking it lists them; you answer on your site, as usual.</p>
 
       <section class="card" aria-labelledby="what-h" id="disclosure">
         <h2 id="what-h">What this extension reads, and what it keeps</h2>
         <ul class="facts">
-          <li data-icon="reply"><span><strong>It reads one list from your own DashLamp site</strong>, at the address you enter below: the sessions that are waiting for you, with their titles, project and PC names, and status. It checks about once a minute.</span></li>
+          <li data-icon="reply"><span><strong>The toolbar light reads one list from your own DashLamp site</strong>, at the address you enter below: the sessions that are waiting for you, with their titles, project and PC names, and status. It checks about once a minute.</span></li>
           <li data-icon="lock"><span><strong>It uses your sign-in on that site.</strong> It never signs or sends a reply; you answer on the site's own page.</span></li>
-          <li data-icon="shield"><span><strong>It sends nothing anywhere else.</strong> It does not read any other site or page, and has no tracking or analytics.</span></li>
+          <li data-icon="shield"><span><strong>It sends nothing to anyone else.</strong> Unless you switch on Chat tabs below, it reads no other site or page. It has no tracking or analytics.</span></li>
           <li data-icon="pc"><span><strong>It keeps only the address and a small copy of that list</strong>, in this browser. Remove access deletes both.</span></li>
         </ul>
         <p class="hint">Nothing is read until you connect.</p>
@@ -55,7 +55,31 @@
         <div class="result" id="result" role="status" aria-live="polite"></div>
       </section>
 
-      <p class="hint" id="pin-tip">Tip: pin DashLamp Light to the toolbar (the puzzle-piece button, then the pin) so the light is always in view.</p>
+      <section class="card" aria-labelledby="chat-h" id="chat">
+        <h2 id="chat-h">Chat tabs</h2>
+        <p>Show the AI chat tabs of this browser in your DashLamp Queue, with their state and title.</p>
+        <ul class="facts">
+          <li data-icon="reply"><span><strong>For each tab on a site you choose, it sends your DashLamp site</strong> the site's name, the tab's title, whether a reply is being written or has finished (and for how long), whether you have looked at it, and this browser's name.</span></li>
+          <li data-icon="shield"><span><strong>Never what you type or what the chat answers.</strong> It looks for the site's Stop button and reads the tab's title. Things in a title that look like passwords or keys are replaced first.</span></li>
+          <li data-icon="lock"><span><strong>Each site is off until you choose it,</strong> and your browser asks you to allow access to that site.</span></li>
+        </ul>
+        <p class="hint" id="chat-first" hidden>Connect your DashLamp site first.</p>
+        <fieldset class="sites" id="chat-sites">
+          <legend class="sr-only">Sites to show</legend>
+        </fieldset>
+        <form id="name-form" class="field" novalidate>
+          <label for="device-name">Name for this computer in the Queue</label>
+          <div class="row">
+            <input id="device-name" type="text" maxlength="40" spellcheck="false" autocomplete="off" />
+            <button type="submit" class="btn">Save name</button>
+          </div>
+          <p class="hint" id="name-hint"></p>
+        </form>
+        <p class="hint" id="chat-status" role="status" aria-live="polite"></p>
+        <p class="hint">These sites are not affiliated with DashLamp.</p>
+      </section>
+
+      <p class="hint" id="pin-tip">Tip: pin DashLamp to the toolbar (the puzzle-piece button, then the pin) so the light is always in view.</p>
       <footer id="version"></footer>
     </main>
   </body>

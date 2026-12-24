@@ -16,6 +16,31 @@ import type {
 } from '@dashlamp/core';
 
 export {
+  askKind,
+  SHOW_CODE_EVERY_SECONDS,
+  verifyEnd,
+  verifyShowCode,
+  detectMadeType,
+  FOLDER_LABEL_CHARS,
+  folderListContext,
+  MAX_OFFERED_FOLDERS,
+  MAX_OPEN_STARTED,
+  MAX_STARTS_PER_HOUR,
+  plainName,
+  sanitizeText,
+  START_FRAME_RE,
+  startTextForAgent,
+  verifyStart,
+  fileChunkContext,
+  filePartLength,
+  filePartsOf,
+  MADE_MAX_FILE_BYTES,
+  MADE_MAX_LISTED,
+  MADE_MAX_OPENABLE_PER_TURN,
+  MADE_NAME_CHARS,
+  madeListContext,
+  MAX_FILE_REQUESTS_PER_SYNC,
+  sealBytesFor,
   ConversationReader,
   conversationContext,
   conversationPage,
@@ -25,7 +50,7 @@ export {
   sealFor,
   verifyCanonical,
 } from '@dashlamp/core';
-export type { ConversationPage, ConversationTurn, SealRecipient } from '@dashlamp/core';
+export type { FolderList, ConversationPage, ConversationTurn, FileRequest, MadeFile, MadeList, MadeType, Sealed, SealRecipient } from '@dashlamp/core';
 export {
   CAPS,
   LONG_TURN_SECONDS,
@@ -173,6 +198,8 @@ export function parseJwk(jwk: unknown): PublicKeyJwk | null {
 export function isUuid(x: unknown): x is string {
   return core.isUuid(x);
 }
+
+export const PRODUCT_NAME = core.PRODUCT.name;
 
 export function newId(): string {
   return core.uuid();

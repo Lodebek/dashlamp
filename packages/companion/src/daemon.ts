@@ -35,11 +35,19 @@ import {
 import { ChangeWatcher } from './change-watcher.js';
 import { ReadState } from './readstate.js';
 import { PollingReplyChannel, type ReplyChannel } from './channel.js';
-import { CloudClient, CloudError, MAX_LOOKING_SECONDS, type FetchLike, type RawSyncResponse } from './cloud.js';
+import { CloudClient, CloudError, MAX_LOOKING_SECONDS, type FetchLike, type RawStartsResponse, type RawSyncResponse } from './cloud.js';
 import { loadConfig, saveConfig, type CompanionConfig } from './config.js';
-import type { PhoneConfirm, PhoneConfirmAnswer } from './confirm.js';
+import type { CodeWindow, PhoneConfirm, PhoneConfirmAnswer } from './confirm.js';
+import { parseLockNotice, riskyTool } from '@dashlamp/core';
+import { unlockRefusal } from './locks.js';
 import * as C from './core.js';
 import { answerRequest, readRequest } from './conversation.js';
+import { addTurn, findMadeFiles, writtenPaths } from './made-files.js';
+import { openSealed } from '@dashlamp/core';
+import { Asks } from './asks.js';
+import { Drops } from './drops.js';
+import { loadPcKeys, type PcKeys } from './pckeys.js';
+import { readFileRequest, sendFile, sendMadeList, type ShareInput } from './made-share.js';
 import { isPlainObject } from './fsutil.js';
 import { errorCode, Logger } from './log.js';
 import {
@@ -53,7 +61,11 @@ import {
   type HookFacts,
 } from './normalize.js';
 import { statePath } from './paths.js';
+import type { EndResult, Notifier, SessionLauncher } from './launcher.js';
+import { loadFolders } from './folders.js';
+import { folderPublication, pcName, Starts } from './starts.js';
 import { ListenerFiles, slotWaitId, type Registration } from './listeners.js';
+import { hookedNoReply, LISTENER_START_SECONDS, seenNoReply } from './no-reply.js';
 import { NO_PRESENCE, type PresenceProbe } from './presence.js';
 import {
   loadCache,
@@ -100,7 +112,9 @@ const WATCH_STEADY_MS = 10_000;
  */
 const WATCH_IDLE_MS = 10_000;
 /** A person is looking at a page of this account (the server says so in each sync): look this often until they stop. */
-const WATCH_LOOKING_MS = 2_000;
+const WATCH_LOOKING_MS = 1_000;
+/** While a person is looking, a failed call is tried again at once, then every second, before any longer back-off. */
+const QUICK_RETRY_MS = [0, 1_000, 1_000, 1_000];
 /** No phone is trusted yet: the "Is this device yours?" box should follow pairing by seconds, for the first half hour. */
 const WATCH_SETUP_MS = 5_000;
 const WATCH_SETUP_FOR_MS = 30 * 60_000;
@@ -148,8 +162,14 @@ export interface DaemonOptions {
   channelFactory?: (d: Daemon) => ReplyChannel;
   /** Reads idle time and the window in front (presence.ts). Default: cannot tell. */
   presence?: PresenceProbe;
+  /** Opens sessions asked for by a device (launcher.ts). Default: none, so such a request is refused. */
+  launcher?: SessionLauncher | null;
+  /** Shows a notification on this PC. Default: none. */
+  notify?: Notifier | null;
   /** Asks on this PC's screen whether a newly added device is the person's own (confirm.ts). Default: never asks. */
   confirmPhone?: PhoneConfirm | null;
+  /** Puts this PC's code on its screen when a trusted device asks (confirm.ts). Default: none. */
+  showCode?: CodeWindow | null;
   /** Timings for watching the change counter, in milliseconds. For tests; the defaults are at the top of this file. */
   watch?: { steadyMs?: number; idleMs?: number; setupMs?: number; lookingMs?: number; staleAfterMs?: number; retryMs?: number };
   /**
@@ -202,6 +222,8 @@ interface Delivering {
   tool: string;
   slot: string;
   deadline: number;
+  /** Set when this delivery is that many "files were added" messages, not a reply. */
+  notes?: number;
 }
 
 /** How long a verified reply may wait for a working session to stop. */
@@ -267,6 +289,11 @@ export class Daemon {
   private readonly channel: ReplyChannel;
   private cache: CacheData;
   private readonly sessions = new Map<string, SessionRecord>();
+  private readonly asks: Asks;
+  private readonly starts: Starts;
+  private readonly drops: Drops;
+  /** This PC's own keys, read or made once. */
+  private pcKeys: Promise<PcKeys | null> | null = null;
   /** Reads Amberlight's status files; null when turned off (config or environment). */
   private readonly amberlight: AmberlightWatcher | null;
   /** Which finished sessions are unread, and what a phone's read and unread requests do (readstate.ts). */
@@ -278,6 +305,7 @@ export class Daemon {
   private seenPromptTimer: NodeJS.Timeout | null = null;
   private seenBatchTimer: NodeJS.Timeout | null = null;
   private seenCounts = '';
+  private listenerGrace: NodeJS.Timeout | null = null;
   private readonly waits = new Map<string, Wait>();
   private readonly files: ListenerFiles;
   /** The listener slots last seen live, to notice a change. */
@@ -297,6 +325,15 @@ export class Daemon {
   /** Requests whose skip was already logged, so a request listed on every sync logs once. */
   private readonly reportedConversations = new Set<string>();
   private answeringConversations = false;
+  /** Requests being answered now, and whether another arrived meanwhile. */
+  private conversationBatch = new Set<string>();
+  private conversationMissed = false;
+  /** Looking for made files, one turn at a time. */
+  private scanChain: Promise<unknown> = Promise.resolve();
+  /** Sending lists and files, one at a time. */
+  private shareChain: Promise<unknown> = Promise.resolve();
+  /** File requests queued or being sent (session id + file id), so one listed on every sync is sent once. */
+  private readonly sendingFiles = new Set<string>();
   private syncChain: Promise<unknown> = Promise.resolve();
   private replyChain: Promise<unknown> = Promise.resolve();
   private syncFailures = 0;
@@ -339,13 +376,73 @@ export class Daemon {
     this.files = new ListenerFiles(this.home, () => this.clock());
     this.replay = new ReplayCache(this.home);
     if (this.replay.corrupt) this.log.error('replay_cache_corrupt');
+    this.drops = new Drops({
+      home: this.home,
+      trust: this.trust,
+      replay: this.replay,
+      log: this.log,
+      clock: this.clock,
+      keys: () => this.keys(),
+      session: (id) => [...this.sessions.values()].find((s) => s.session_id === id),
+      canTell: (s) => this.canTell(s),
+      tell: (s, device, text) => this.tellFilesAdded(s, device, text),
+    });
+    this.starts = new Starts({
+      openText: async (sealed, context) => {
+        const keys = await this.keys();
+        const creds = loadCredentials(this.home);
+        if (!keys || !creds) throw new Error('no keys');
+        return openSealed(sealed, creds.pc_device_id, keys.openingKey, context);
+      },
+      home: this.home,
+      launcher: opts.launcher ?? null,
+      notify: opts.notify ?? null,
+      trust: this.trust,
+      replay: this.replay,
+      log: this.log,
+      now: () => this.nowSec(),
+      pc: () => {
+        const creds = loadCredentials(this.home);
+        return creds ? { id: creds.pc_device_id, name: pcName(creds.name) } : null;
+      },
+      session: (key) => this.sessions.get(key),
+      addSession: (record) => {
+        this.sessions.set(record.key, record);
+        this.log.info('session_new', { session_id: record.session_id, adapter: record.adapter });
+        this.flushCache();
+      },
+      queueAck: (ack) => {
+        this.cache.pending_start_acks = [...this.cache.pending_start_acks.filter((a) => a.request_id !== ack.request_id), ack].slice(-50);
+        this.flushCache();
+        this.syncSoon(0);
+      },
+    });
+    this.asks = new Asks({
+      trust: this.trust,
+      replay: this.replay,
+      log: this.log,
+      now: () => this.nowSec(),
+      pcId: () => loadCredentials(this.home)?.pc_device_id ?? null,
+      end: (sessionId) => this.endSession(sessionId),
+      showCode: async (deviceName) => {
+        const code = (await this.keys())?.code;
+        return !!opts.showCode && !!code && opts.showCode(deviceName, code);
+      },
+      queueAck: (ack) => {
+        this.cache.pending_ask_acks = [...this.cache.pending_ask_acks.filter((a) => a.request_id !== ack.request_id), ack].slice(-50);
+        this.flushCache();
+        // At the desk with nothing shared, the next look sends it.
+        this.syncSoon(0);
+        if (!this.sharing()) this.lookAtStarts();
+      },
+    });
     this.cache = loadCache(this.home);
     for (const s of this.cache.sessions) {
       this.sessions.set(s.key, s);
       // Remembered from before this start, needing the person: its open question died with the old program (see buildSyncRequest).
       if (s.status === 'NEEDS_YOU' || s.status === 'PERMISSION' || s.status === 'QUESTION') this.restoredNeeds.add(s.key);
     }
-    this.cloud = new CloudClient({ fetch: opts.fetch });
+    this.cloud = new CloudClient({ fetch: opts.fetch, onNetworkError: (info) => this.log.warn('network_error', { ...info }) });
     this.seenMs = { prompt: opts.amberlight?.promptMs ?? SEEN_PROMPT_MS, batch: opts.amberlight?.batchMs ?? SEEN_BATCH_MS };
     const seenDirs = this.config.read_amberlight ? (opts.amberlight?.dirs ?? amberlightDirs()) : [];
     this.amberlight =
@@ -389,6 +486,7 @@ export class Daemon {
             this.listenActivityAt = this.clock();
             await this.processReplies(replies);
           },
+          retryMs: (failures) => this.quickRetry(failures),
           onError: (e, n) => {
             if (n === 1 || n % 20 === 0) this.log.warn('poll_failed', { code: errorCode(e), failures: n });
           },
@@ -405,6 +503,7 @@ export class Daemon {
       clock: this.clock,
       ...(opts.watch?.staleAfterMs !== undefined ? { staleAfterMs: opts.watch.staleAfterMs } : {}),
       intervalMs: () => this.watchIntervalMs(),
+      retryMs: (failures) => this.quickRetry(failures),
       readMark: async () => {
         const creds = loadCredentials(this.home);
         if (!creds || this.markKey === null) return null;
@@ -414,6 +513,7 @@ export class Daemon {
       },
       sync: async () => {
         if (this.clock() < this.syncBackoffUntil) return null;
+        if (!this.sharing()) return this.collectStarts();
         const r = await this.enqueueSync();
         return r.ok ? (r.mark ?? null) : null;
       },
@@ -430,6 +530,25 @@ export class Daemon {
         if (n === 1 || n % 20 === 0) this.log.warn('change_counter_read_failed', { code: errorCode(e), failures: n });
       },
     });
+  }
+
+  /** How soon to try again after `failures` in a row while someone is looking; null otherwise. */
+  private quickRetry(failures: number): number | null {
+    return this.clock() < this.lookingUntil ? (QUICK_RETRY_MS[failures - 1] ?? null) : null;
+  }
+
+  /** An upload someone is waiting for: a passing failure is retried quickly before it is given up. */
+  private async retrying<T>(call: () => Promise<T>): Promise<T> {
+    for (let failures = 1; ; failures++) {
+      try {
+        return await call();
+      } catch (e) {
+        const passing = e instanceof CloudError && (e.code === 'network' || e.code === 'timeout' || (e.status ?? 0) >= 500);
+        const wait = passing && !this.stopped ? this.quickRetry(failures) : null;
+        if (wait === null) throw e;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
   }
 
   /** How long until the next look at the change counter. */
@@ -468,7 +587,8 @@ export class Daemon {
 
   /** Watches the change counter whenever the server offers one; the old polling covers the rest. */
   private updateWatching(): void {
-    const should = !this.stopped && this.sharing() && this.isPaired() && this.markKey !== null && this.clock() >= this.watchOffUntil;
+    // With folders offered for new sessions, the counter is watched at the desk too.
+    const should = !this.stopped && (this.sharing() || this.foldersOffered) && this.isPaired() && this.markKey !== null && this.clock() >= this.watchOffUntil;
     if (should && !this.watcher.running) {
       this.watchBroken = null;
       this.watcher.start();
@@ -697,7 +817,7 @@ export class Daemon {
       // often: the "Is this device yours?" box should follow pairing by seconds, not minutes.
       // While the change counter is watched and nothing is owed to the server, there is no
       // heartbeat: the server asks this PC to check in when someone looks (it moves the counter).
-      const calm = this.watcher.running && this.lastSyncError === null && this.cache.pending_acks.length === 0;
+      const calm = this.watcher.running && this.lastSyncError === null && this.cache.pending_acks.length === 0 && this.cache.pending_start_acks.length === 0 && this.cache.pending_ask_acks.length === 0;
       const every = calm
         ? this.wantsReplies()
           ? SAFETY_SYNC_WAITING_S
@@ -710,6 +830,7 @@ export class Daemon {
     if (this.sharing() && this.isPaired() && this.escalationDue()) this.syncSoon(0);
     this.updateWatching();
     this.pumpListeners();
+    this.lookAtStarts();
     if (this.pendingDeskSync && this.clock() >= this.syncBackoffUntil) this.sendDeskSync();
     if (this.clock() - this.lastPruneAt > 600_000) {
       this.lastPruneAt = this.clock();
@@ -891,6 +1012,9 @@ export class Daemon {
       s.title_source = 'tool';
     }
     if (facts.transcriptPath) s.transcript_path = facts.transcriptPath;
+    // The folder is the one the session started in; later hooks can report where a command moved to, which must not widen it.
+    if (facts.cwd && (!s.folder || (req.event === 'SessionStart' && (facts.source === 'startup' || facts.source === 'resume')))) s.folder = facts.cwd;
+    if (s.device_start) s.device_start.heard = true;
     s.updated_at = now;
     this.markDirty();
     return s;
@@ -913,7 +1037,11 @@ export class Daemon {
       // (Sessions with an open wait were skipped above.) A stopped session no hook is holding open cannot be answered from anywhere but its own window, and
       // Claude Code does not always say when a conversation is closed: after a day it is forgotten like a
       // finished one. If it is still open, its next event lists it again.
-      if (((s.status === 'DONE' || s.status === 'IDLE') && age > 24 * 3600) || age > SESSION_FORGET_SECONDS) this.sessions.delete(key);
+      // One whose listener is still alive can be answered, so it is kept until the listener's own limit.
+      if (((s.status === 'DONE' || s.status === 'IDLE') && age > 24 * 3600 && !(s.status === 'IDLE' && this.registrationOf(s))) || age > SESSION_FORGET_SECONDS) {
+        this.sessions.delete(key);
+        this.cache.forgotten = [...this.cache.forgotten.filter((k) => k !== key), key].slice(-2000);
+      }
     }
     this.markDirty();
   }
@@ -924,6 +1052,8 @@ export class Daemon {
 
   private stopSeen(): void {
     this.amberlight?.stop();
+    if (this.listenerGrace) clearTimeout(this.listenerGrace);
+    this.listenerGrace = null;
     if (this.seenPromptTimer) clearTimeout(this.seenPromptTimer);
     if (this.seenBatchTimer) clearTimeout(this.seenBatchTimer);
     this.seenPromptTimer = null;
@@ -1029,6 +1159,7 @@ export class Daemon {
 
   private onSessionStart(req: HookRequest, facts: HookFacts): HookResult {
     const s = this.session(req, facts);
+    s.turn_since ??= this.clock();
     if (facts.source === 'clear' || facts.source === 'compact') {
       // The agent's context was reset, so it no longer knows what it was told.
       s.last_event_seq = 0;
@@ -1046,18 +1177,25 @@ export class Daemon {
     const wokenByReply = wakeUntil !== undefined && this.clock() <= wakeUntil;
     if (wokenByReply) {
       this.log.info('wake_prompt', { has_text: !!facts.prompt && facts.prompt.trim() !== '' });
+    } else if (this.isStartPrompt(key, facts.prompt ?? '')) {
+      // The words came from a device, not from someone at this PC.
+      this.log.info('start_prompt', {});
     } else {
       // Release first and build the last sync before this prompt is recorded anywhere.
       this.deskActivity(key);
     }
     const s = this.session(req, facts);
+    if (s.device_start) s.device_start.first_prompt_due = false;
+    s.turn_since = this.clock();
     // This session is working again: its own stop (held in the background, or only recorded) is over.
     for (const w of [...this.waits.values()]) {
       if (w.session_key === s.key && w.kind === 'stop') this.finishWait(w, PASS, 'session_resumed', true);
     }
     delete s.said; // what it last said is answered
     // A wake carries the phone's reply, not a new task, so it names nothing.
-    const typed = wokenByReply ? '' : typedPart(facts.prompt ?? '');
+    // A session started from a device opens with a fixed first line; the words under it are the task.
+    const prompt = facts.prompt ?? '';
+    const typed = wokenByReply ? '' : typedPart(C.START_FRAME_RE.exec(prompt)?.[2] ?? prompt);
     if (typed !== '') {
       const firstLine = typed.split(/\r?\n/)[0] ?? '';
       if (s.title_source === 'folder' && firstLine !== '') {
@@ -1071,6 +1209,11 @@ export class Daemon {
     this.setStatus(s, 'WORKING');
     if (!canInjectContext(req.adapter)) return PASS;
     return this.syncBlockResult(s);
+  }
+
+  private isStartPrompt(key: string, prompt: string): boolean {
+    const started = this.sessions.get(key)?.device_start;
+    return !!started && started.first_prompt_due && C.START_FRAME_RE.test(prompt);
   }
 
   private syncBlockResult(s: SessionRecord): HookResult {
@@ -1097,11 +1240,22 @@ export class Daemon {
     // A new stop replaces whatever this session was waiting on.
     for (const w of [...this.waits.values()]) if (w.session_key === s.key) this.finishWait(w, PASS, 'superseded', true);
 
+    this.lookForMadeFiles(s);
     const message = facts.lastMessage ?? '';
     const asked = message !== '' && C.asks(message);
     this.read.ownFinish(s, this.nowSec(), asked);
     this.setStatus(s, asked ? 'NEEDS_YOU' : 'IDLE');
     const mode = req.mode === 'rewake' ? 'rewake' : 'block';
+    s.stop_mode = req.mode === 'listen' ? 'listen' : mode;
+    if (facts.notWaiting) s.not_waiting = true;
+    else delete s.not_waiting;
+    // Files were added while the session worked, and no listener will carry the message: this stop does.
+    if (s.drop_notes?.length && req.mode !== 'listen' && !facts.deskSignal && !facts.notWaiting && !this.registrationOf(s)) {
+      const text = s.drop_notes.join('\n\n');
+      this.forgetDropNotes(s, s.drop_notes.length);
+      this.setStatus(s, 'WORKING');
+      return { t: 'result', action: 'continue', text };
+    }
     // notWaiting: the tool says the agent is not waiting for the person (Antigravity: background
     // work still running, or its own cap on hook continuations reached). Shown, never answerable.
     // mode 'listen': a standing listener (a separate program) does the waiting, so this hook only reports the stop.
@@ -1138,6 +1292,8 @@ export class Daemon {
       {
         tool: (facts.toolName ?? 'tool').slice(0, 1000),
         summary: permissionSummary(facts.toolName, facts.toolInput).slice(0, 20_000),
+        // Marked here, from the call as it really is; a device with a lock asks once more before allowing it.
+        ...riskMark(facts.toolName, facts.toolInput),
       },
       undefined,
       inputHidden,
@@ -1369,6 +1525,11 @@ export class Daemon {
     // Verification awaited; make sure nothing changed in the meantime.
     if (this.replay.has(env.reply_id)) return this.reject(env.reply_id, 'replayed');
     const phone = this.trust.get(env.device_id);
+    // A device with its lock on proves a recent unlock, and for a high-risk allow, this very answer.
+    const risky = env.action === 'permission_allow' && this.waits.get(env.wait_event_id)?.detail.risk ? env : undefined;
+    const locked = await unlockRefusal(this.trust, env.device_id, isPlainObject(raw) ? raw.proof : undefined, this.nowSec(), risky);
+    if (locked) return this.reject(env.reply_id, locked);
+    if (this.replay.has(env.reply_id)) return this.reject(env.reply_id, 'replayed');
     const standing = listenerWaits.get(env.wait_event_id);
     if (standing && standing.session_id === env.session_id) return this.replyToListener(standing, env, phone?.name ?? 'your phone');
     const wait = this.waits.get(env.wait_event_id);
@@ -1381,6 +1542,8 @@ export class Daemon {
     // Record the id on disk before anything reaches the hook, so a crash cannot allow a replay.
     this.replay.add(env.reply_id, env.expires_at + C.MAX_CLOCK_SKEW_SECONDS);
     const s = this.sessions.get(wait.session_key);
+    // A reply that carries the session on starts a new turn for the files it makes.
+    if (s && wait.kind === 'stop' && hookResult.action !== 'pass') s.turn_since = this.clock();
     if (wait.kind === 'stop' && wait.mode === 'rewake' && hookResult.action !== 'pass') {
       this.wakeExpected.set(wait.session_key, this.clock() + Daemon.WAKE_WINDOW_MS);
     }
@@ -1442,6 +1605,10 @@ export class Daemon {
     if (s.status === 'DONE') return null;
     const reg = this.registrationOf(s);
     if (!reg) return null;
+    if (!s.listened) {
+      s.listened = true;
+      this.markDirty();
+    }
     for (const w of this.waits.values()) if (w.session_key === s.key && w.respond) return null;
     const base = s.said;
     const snap = C.cleanWait({
@@ -1502,6 +1669,8 @@ export class Daemon {
       this.queueAck({ reply_id: entry.reply_id, result: 'rejected', reason: 'no_such_wait' });
       return;
     }
+    const s = this.sessions.get(entry.session_key);
+    if (s) s.turn_since = this.clock();
     // The wake is the phone's reply, not a prompt typed at the desk (see wakeExpected).
     this.wakeExpected.set(entry.session_key, this.clock() + Daemon.WAKE_WINDOW_MS + DELIVERY_SECONDS * 1000);
     this.delivering.set(entry.session_key, { reply_id: entry.reply_id, session_key: entry.session_key, tool, slot, deadline: this.clock() + DELIVERY_SECONDS * 1000 });
@@ -1528,11 +1697,19 @@ export class Daemon {
       this.listenActivityAt = this.clock(); // a reply may follow, so listen for one
       this.syncSoon();
     }
-    if (this.held.size === 0 && this.delivering.size === 0) return;
+    if (this.held.size === 0 && this.delivering.size === 0 && ![...this.sessions.values()].some((s) => s.drop_notes?.length)) return;
     for (const [key, d] of [...this.delivering]) {
       const s = this.sessions.get(key);
       if (!this.files.pending(d.tool, d.slot)) {
         this.delivering.delete(key);
+        if (d.notes) {
+          if (s) {
+            this.forgetDropNotes(s, d.notes);
+            this.setStatus(s, 'WORKING');
+          }
+          this.syncSoon();
+          continue;
+        }
         this.queueAck({ reply_id: d.reply_id, result: 'delivered' });
         // What the session last asked is answered: that recorded stop is over.
         for (const w of [...this.waits.values()]) if (w.session_key === key && w.kind === 'stop' && !w.respond) this.finishWait(w, PASS, 'session_resumed', true);
@@ -1543,6 +1720,8 @@ export class Daemon {
       } else if (this.clock() > d.deadline) {
         this.files.withdraw(d.tool, d.slot);
         this.delivering.delete(key);
+        // The files are on this PC either way; their message is kept and written again.
+        if (d.notes) continue;
         this.queueAck({ reply_id: d.reply_id, result: 'rejected', reason: 'no_such_wait' });
         this.log.warn('delivery_not_picked_up', { reply_id: d.reply_id });
         this.syncSoon();
@@ -1560,7 +1739,74 @@ export class Daemon {
       this.held.delete(key);
       this.startDelivery(h, reg.session, reg.slot);
     }
+    this.pumpDropNotes();
     if (this.cache.pending_acks.length > 0) this.syncSoon();
+  }
+
+  // -------------------------------------------------------------------------
+  // Files added from a device (drops.ts): how the session is told
+  // -------------------------------------------------------------------------
+
+  private keys(): Promise<PcKeys | null> {
+    this.pcKeys ??= loadPcKeys(this.home).then((k) => {
+      if (!k) this.log.error('pc_keys_unreadable');
+      return k;
+    });
+    return this.pcKeys;
+  }
+
+  private heldStopWait(s: SessionRecord): Wait | undefined {
+    return [...this.waits.values()].find((w) => w.session_key === s.key && w.kind === 'stop' && w.answerable && w.respond);
+  }
+
+  /** The same roads a reply has: a held stop, a standing listener, or a working session that will stop. */
+  private canTell(s: SessionRecord): boolean {
+    if (s.status === 'DONE') return false;
+    if (this.heldStopWait(s)) return true;
+    if (s.adapter !== 'claude-code') return false;
+    return !!this.registrationOf(s) || s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION';
+  }
+
+  /** Tells a session files were added, under the same framing as a reply. True: it hears it when it stops. */
+  private tellFilesAdded(s: SessionRecord, deviceName: string, text: string): boolean {
+    const message = C.agentText(C.tidy(deviceName, C.CAPS.deviceName) || 'your phone', text);
+    const wait = this.heldStopWait(s);
+    if (wait) {
+      s.turn_since = this.clock();
+      if (wait.mode === 'rewake') this.wakeExpected.set(s.key, this.clock() + Daemon.WAKE_WINDOW_MS);
+      this.finishWait(wait, { t: 'result', action: 'continue', text: message }, 'delivered');
+      this.setStatus(s, 'WORKING');
+      return false;
+    }
+    s.drop_notes = [...(s.drop_notes ?? []), message].slice(-10);
+    this.listenActivityAt = this.clock();
+    this.markDirty();
+    return s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION';
+  }
+
+  private forgetDropNotes(s: SessionRecord, n: number): void {
+    const rest = (s.drop_notes ?? []).slice(n);
+    if (rest.length > 0) s.drop_notes = rest;
+    else delete s.drop_notes;
+    this.markDirty();
+  }
+
+  /** Hands waiting "files were added" messages to sessions that have stopped and are listening. */
+  private pumpDropNotes(): void {
+    for (const s of this.sessions.values()) {
+      const notes = s.drop_notes;
+      if (!notes?.length) continue;
+      if (s.status === 'DONE') {
+        delete s.drop_notes;
+        continue;
+      }
+      if (s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION' || this.delivering.has(s.key)) continue;
+      const reg = this.registrationOf(s);
+      if (!reg || !this.files.deliver(reg.session, reg.slot, notes.join('\n\n'))) continue;
+      s.turn_since = this.clock();
+      this.wakeExpected.set(s.key, this.clock() + Daemon.WAKE_WINDOW_MS + DELIVERY_SECONDS * 1000);
+      this.delivering.set(s.key, { reply_id: '', session_key: s.key, tool: reg.session, slot: reg.slot, deadline: this.clock() + DELIVERY_SECONDS * 1000, notes: notes.length });
+    }
   }
 
   private reject(replyId: string | null, reason: ReplyRejection): void {
@@ -1641,7 +1887,8 @@ export class Daemon {
     };
   }
 
-  buildSyncRequest(away: boolean): PcSyncRequest {
+  /** `only`: just these sessions and their waits, nothing seen through Amberlight (see collectStarts). */
+  buildSyncRequest(away: boolean, only?: ReadonlySet<string>): PcSyncRequest {
     const now = this.nowSec();
     const sessions: SessionSnapshot[] = [];
     /** Waits made up for sessions whose own wait is gone (see below). */
@@ -1652,7 +1899,11 @@ export class Daemon {
     const standing = [...this.listenerWaits().values()];
     for (const w of standing) withWait.add(w.session_id);
     const seenNow = new Map((this.amberlight?.entries() ?? []).map((e) => [`${e.adapter}:${e.session_id}`, e]));
+    const trusted = this.canBeAnswered();
+    const answerable = new Set(standing.map((w) => w.session_id));
+    for (const w of this.waits.values()) if (w.answerable && w.respond) answerable.add(w.session_id);
     for (const s of this.sessions.values()) {
+      if (only && !only.has(s.session_id)) continue;
       let status = s.status;
       if (!withWait.has(s.session_id) && status !== 'WORKING') {
         // Nothing of ours is open for this session. A wait lives only in this program's memory, so
@@ -1681,7 +1932,27 @@ export class Daemon {
         }
       }
       if (status === 'DONE' && now - s.updated_at > DONE_VISIBLE_SECONDS) continue;
+      const tool = this.toolId(s);
+      const noReply = hookedNoReply({
+        adapter: s.adapter,
+        status,
+        answerable: answerable.has(s.session_id),
+        trusted,
+        listened: s.listened === true || (tool !== null && this.files.everRegistered(tool)),
+        ...(s.stop_mode ? { stopMode: s.stop_mode } : {}),
+        notWaiting: s.not_waiting === true,
+        quietSeconds: now - s.updated_at,
+      });
+      // Held back while its listener may still be starting; say it once that time is up.
+      if (!noReply && !answerable.has(s.session_id) && !this.listenerGrace && !this.stopped) {
+        this.listenerGrace = setTimeout(() => {
+          this.listenerGrace = null;
+          this.syncSoon(0);
+        }, (LISTENER_START_SECONDS + 1) * 1000);
+        this.listenerGrace.unref();
+      }
       const snap: SessionSnapshot = {
+        ...(noReply ? { no_reply: noReply } : {}),
         session_id: s.session_id,
         adapter: s.adapter,
         project_slug: s.project_slug,
@@ -1691,6 +1962,7 @@ export class Daemon {
         last_event_seq: s.last_event_seq,
         updated_at: s.updated_at,
         ...this.attentionOf(s, status),
+        ...(status !== 'DONE' && s.device_start && this.starts.canEnd(s.key) ? { can_end: true } : {}),
       };
       const cleaned = C.cleanSession(snap);
       if (cleaned) sessions.push(cleaned);
@@ -1720,8 +1992,8 @@ export class Daemon {
     for (const w of madeUp) if (uploaded.has(w.session_id) && waits.length < MAX_SYNC_WAITS) waits.push(w);
     // Sessions seen through Amberlight come after everything DashLamp tracks itself, newest first,
     // and only into the room the server's limits leave. Their waits are never answerable.
-    this.seenDirty = false;
-    for (const e of this.seenOnly()) {
+    if (!only) this.seenDirty = false;
+    for (const e of only ? [] : this.seenOnly()) {
       if (sessions.length >= MAX_SYNC_SESSIONS) break;
       const snap = seenSnapshot(e, this.read.amberView(e).unread);
       if (!snap) {
@@ -1734,14 +2006,24 @@ export class Daemon {
         continue;
       }
       if (wait && waits.length >= MAX_SYNC_WAITS) continue;
-      sessions.push(snap);
+      const claude = e.adapter === 'claude-code';
+      const noReply = seenNoReply({
+        adapter: e.adapter,
+        status: e.status,
+        hookedBefore: this.cache.forgotten.includes(`${e.adapter}:${e.session_id}`) || (claude && this.files.everRegistered(e.session_id)),
+        listenerAlive: claude && this.files.read(e.session_id) !== null,
+        quietSeconds: now - e.updated_at,
+      });
+      sessions.push({ ...snap, no_reply: noReply });
       if (wait) waits.push(wait);
     }
     return {
       away,
       sessions,
-      waits,
+      waits: only ? waits.filter((w) => only.has(w.session_id)) : waits,
       acks: [...this.cache.pending_acks],
+      ...(this.cache.pending_start_acks.length > 0 ? { start_acks: [...this.cache.pending_start_acks] } : {}),
+      ...(this.cache.pending_ask_acks.length > 0 ? { ask_acks: [...this.cache.pending_ask_acks] } : {}),
       have_event_seq: this.cache.have_event_seq,
     };
   }
@@ -1781,19 +2063,24 @@ export class Daemon {
     try {
       raw = await this.cloud.sync(creds.server_url, creds.token, body, this.seenMark);
     } catch (e) {
-      this.syncFailures++;
-      this.syncBackoffUntil = this.clock() + Math.min(2000 * 2 ** Math.min(this.syncFailures, 8), 300_000);
-      this.lastSyncError = errorCode(e);
-      if (this.syncFailures === 1 || this.syncFailures % 10 === 0) {
-        this.log.warn('sync_failed', { code: this.lastSyncError, failures: this.syncFailures });
+      const quick = this.noteSyncFailure(e);
+      if (quick !== null) {
+        if (this.syncTimer) clearTimeout(this.syncTimer);
+        this.syncTimer = null;
+        this.syncSoon(quick);
       }
-      return { ok: false, error: this.lastSyncError };
+      return { ok: false, error: errorCode(e) };
     }
     this.syncFailures = 0;
     this.syncBackoffUntil = 0;
     this.lastSyncError = null;
+
     const sent = new Set(body.acks.map((a) => `${a.reply_id}|${a.result}|${a.reason ?? ''}`));
     this.cache.pending_acks = this.cache.pending_acks.filter((a) => !sent.has(`${a.reply_id}|${a.result}|${a.reason ?? ''}`));
+    const sentStarts = new Set((body.start_acks ?? []).map((a) => a.request_id));
+    this.cache.pending_start_acks = this.cache.pending_start_acks.filter((a) => !sentStarts.has(a.request_id));
+    const sentAsks = new Set((body.ask_acks ?? []).map((a) => a.request_id));
+    this.cache.pending_ask_acks = this.cache.pending_ask_acks.filter((a) => !sentAsks.has(a.request_id));
     this.cache.last_sync_at = this.nowSec();
     if (raw.server_time !== null) this.cache.server_skew_seconds = raw.server_time - this.nowSec();
     if (raw.pc_device_id !== null && raw.pc_device_id !== creds.pc_device_id) {
@@ -1803,6 +2090,8 @@ export class Daemon {
     this.watcher.noteSynced(raw.mark);
     this.noteLooking(raw.looking_for_seconds);
     await this.applySyncResponse(raw);
+    this.shareChangedLists(new Set(body.sessions.map((s) => s.session_id)));
+    this.publishFolders();
     this.markDirty();
     this.log.info('synced', {
       sessions: body.sessions.length,
@@ -1813,14 +2102,101 @@ export class Daemon {
     return { ok: true, replies: raw.replies.length, mark: raw.mark };
   }
 
-  private async applySyncResponse(raw: RawSyncResponse): Promise<void> {
-    if (raw.phones_present) {
-      const phones = raw.phones.map(readPhone).filter((p): p is PhoneDevicePublic => p !== null).slice(0, MAX_PHONES);
-      this.cache.phones = phones;
-      const revoked = this.trust.applyServerList(phones, this.nowSec());
-      for (const id of revoked) this.log.warn('phone_revoked', { device_id: id });
-      void this.askAboutNewPhones();
+  /** Records a failed call to the server. Returns how soon to try again if someone is looking, else null. */
+  private noteSyncFailure(e: unknown): number | null {
+    this.syncFailures++;
+    const quick = this.quickRetry(this.syncFailures);
+    const looking = this.clock() < this.lookingUntil;
+    const slow = Math.max(1, this.syncFailures - (looking ? QUICK_RETRY_MS.length : 0));
+    this.syncBackoffUntil = this.clock() + (quick ?? Math.min(2000 * 2 ** Math.min(slow, 8), 300_000));
+    this.lastSyncError = errorCode(e);
+    if (this.syncFailures === 1 || this.syncFailures % 10 === 0) {
+      this.log.warn('sync_failed', { code: this.lastSyncError, failures: this.syncFailures });
     }
+    return quick;
+  }
+
+  private async applyPhones(raw: Pick<RawSyncResponse, 'phones' | 'phones_present'>): Promise<void> {
+    if (!raw.phones_present) return;
+    const phones = raw.phones.map(readPhone).filter((p): p is PhoneDevicePublic => p !== null).slice(0, MAX_PHONES);
+    this.cache.phones = phones;
+    const revoked = this.trust.applyServerList(phones, this.nowSec());
+    for (const id of revoked) this.log.warn('phone_revoked', { device_id: id });
+    for (const p of phones) if (p.lock) await this.trust.applyLock(p.device_id, p.lock);
+    void this.askAboutNewPhones();
+  }
+
+  /** The sessions that were started from a device. They are always listed to the person's devices. */
+  private deviceStarted(): Set<string> {
+    return new Set([...this.sessions.values()].filter((s) => s.device_start).map((s) => s.session_id));
+  }
+
+  /** What about the device-started sessions would be listed now, to notice a change while at the desk. */
+  private deviceListing(): string {
+    const ids = this.deviceStarted();
+    if (ids.size === 0) return '';
+    const r = this.buildSyncRequest(false, ids);
+    return JSON.stringify([r.sessions.map((s) => [s.session_id, s.status, s.title, s.current_task, s.updated_at, s.can_end]), r.waits.map((w) => w.wait_event_id)]);
+  }
+
+  /** The device listing last sent by collectStarts. */
+  private deviceListed = '';
+
+  /**
+   * "Nothing is shared while I am at the desk" is about the desk. A session a trusted device asks
+   * for is still collected and answered, and the list of offered folders still sent, by a call that
+   * carries nothing else about the desk: the answers to earlier requests, and the sessions that
+   * were themselves started from a device. Returns the change counter.
+   */
+  private collectStarts(): Promise<number | null> {
+    const run = async (): Promise<number | null> => {
+      const creds = loadCredentials(this.home);
+      if (!creds || this.stopped) return null;
+      this.lastSyncAttemptAt = this.clock();
+      const acks = [...this.cache.pending_start_acks];
+      const askAcks = [...this.cache.pending_ask_acks];
+      const ids = this.deviceStarted();
+      const listing = this.deviceListing();
+      const built = ids.size > 0 ? this.buildSyncRequest(false, ids) : null;
+      const listed = built && built.sessions.length > 0 ? { sessions: built.sessions, waits: built.waits, acks: built.acks } : undefined;
+      try {
+        const raw = await this.cloud.starts(creds.server_url, creds.token, acks, this.seenMark, listed, askAcks);
+        this.syncFailures = 0;
+        this.syncBackoffUntil = 0;
+        this.lastSyncError = null;
+        const sent = new Set(acks.map((a) => a.request_id));
+        this.cache.pending_start_acks = this.cache.pending_start_acks.filter((a) => !sent.has(a.request_id));
+        const askSent = new Set(askAcks.map((a) => a.request_id));
+        this.cache.pending_ask_acks = this.cache.pending_ask_acks.filter((a) => !askSent.has(a.request_id));
+        if (raw.mark_key !== null) this.markKey = raw.mark_key;
+        this.watcher.noteSynced(raw.mark);
+        this.noteLooking(raw.looking_for_seconds);
+        // Phones first: a device that has just been removed must not start anything.
+        await this.applyPhones(raw);
+        this.answerStarts(raw);
+        this.answerAsks(raw);
+        this.publishFolders();
+        this.deviceListed = listing;
+        if (listed) {
+          const sent = new Set(listed.acks.map((a) => `${a.reply_id}|${a.result}|${a.reason ?? ''}`));
+          this.cache.pending_acks = this.cache.pending_acks.filter((a) => !sent.has(`${a.reply_id}|${a.result}|${a.reason ?? ''}`));
+          await this.applyRequests(raw, creds.pc_device_id);
+          this.shareChangedLists(new Set(listed.sessions.map((s) => s.session_id)));
+        }
+        this.markDirty();
+        return raw.mark;
+      } catch (e) {
+        this.noteSyncFailure(e);
+        return null;
+      }
+    };
+    const p = this.syncChain.then(run, run);
+    this.syncChain = p;
+    return p;
+  }
+
+  private async applySyncResponse(raw: RawSyncResponse): Promise<void> {
+    await this.applyPhones(raw);
     if (raw.events.length > MAX_EVENTS_PER_SYNC) this.log.warn('sync_events_over_cap', { events: raw.events.length });
     const events = raw.events
       .slice(0, MAX_EVENTS_PER_SYNC)
@@ -1845,6 +2221,241 @@ export class Daemon {
     }
     this.applyReadMarks(raw);
     this.answerConversations(raw);
+    this.answerFileRequests(raw);
+    this.answerStarts(raw);
+    this.takeDrops(raw);
+    this.answerAsks(raw);
+  }
+
+  /** Files a device is adding. Taken in the background, one send at a time. */
+  private takeDrops(raw: Pick<RawSyncResponse, 'drop_requests'>): void {
+    const requests = raw.drop_requests ?? [];
+    const creds = loadCredentials(this.home);
+    if (requests.length === 0 || !creds) return;
+    this.listenActivityAt = this.clock();
+    const { server_url, token } = creds;
+    void this.drops
+      .handle(requests, {
+        get: (id) => this.retrying(() => this.cloud.getDrop(server_url, token, id)),
+        chunk: (id, file, part) => this.retrying(() => this.cloud.getDropChunk(server_url, token, id, file, part)),
+        done: (id, answer) => this.retrying(() => this.cloud.finishDrop(server_url, token, id, answer)),
+      })
+      .then(() => {
+        this.flushCache();
+        if (this.sharing()) this.syncSoon(0);
+      });
+  }
+
+  /** What came back about the device-started sessions while nothing else is shared. */
+  private async applyRequests(raw: RawStartsResponse, pcDeviceId: string): Promise<void> {
+    if (raw.replies.length > 0) {
+      this.listenActivityAt = this.clock();
+      await this.processReplies(raw.replies);
+    }
+    const about = { ...raw, pc_device_id: pcDeviceId } as unknown as RawSyncResponse;
+    this.answerConversations(about);
+    this.answerFileRequests(about);
+    this.takeDrops(raw);
+  }
+
+  // -------------------------------------------------------------------------
+  // Sessions started from a device (starts.ts), and the folders offered for it (folders.ts)
+  // -------------------------------------------------------------------------
+
+  private answerStarts(raw: Pick<RawSyncResponse, 'start_requests'>): void {
+    const requests = raw.start_requests ?? [];
+    if (requests.length === 0) return;
+    this.listenActivityAt = this.clock();
+    void this.starts.handle(requests);
+  }
+
+  private answerAsks(raw: Pick<RawSyncResponse, 'ask_requests'>): void {
+    const requests = raw.ask_requests ?? [];
+    if (requests.length === 0) return;
+    this.listenActivityAt = this.clock();
+    void this.asks.handle(requests);
+  }
+
+  /** Ends a device-started session: only the process this PC launched for it (starts.ts). */
+  private async endSession(sessionId: string): Promise<EndResult> {
+    const s = [...this.sessions.values()].find((x) => x.session_id === sessionId);
+    if (!s?.device_start || s.status === 'DONE') return 'not_ours';
+    const result = await this.starts.end(s.key);
+    if (result === 'ended') {
+      this.setStatus(s, 'DONE');
+      this.flushCache();
+      if (this.sharing()) this.syncSoon(0);
+    }
+    return result;
+  }
+
+  private foldersSeen = '';
+  private foldersOffered = false;
+  private publishing: Promise<void> = Promise.resolve();
+
+  /** `dashlamp folders` writes a file; a change to it is sent within a tick. */
+  private lookAtStarts(): void {
+    let stamp = '';
+    try {
+      const st = fs.statSync(statePath(this.home, 'folders'));
+      stamp = `${st.mtimeMs}|${st.size}`;
+    } catch {
+      /* no folders offered */
+    }
+    let changed = false;
+    if (stamp !== this.foldersSeen) {
+      changed = true;
+      this.foldersSeen = stamp;
+      this.foldersOffered = loadFolders(this.home).length > 0;
+      if (this.isPaired() && this.sharing()) this.syncSoon(0);
+    }
+    if (this.isPaired() && !this.sharing() && this.clock() >= this.syncBackoffUntil) {
+      // Without the counter (not yet given a key, or found broken) the PC asks now and then.
+      const listing = this.deviceListing();
+      const overdue = (this.foldersOffered || listing !== '') && !this.watcher.running && this.clock() - this.lastSyncAttemptAt >= SETUP_SYNC_SECONDS * 1000;
+      const moved = listing !== this.deviceListed;
+      if (moved) this.deviceListed = listing; // one call per change; the next looks cover a failure
+      if (changed || moved || overdue || this.cache.pending_start_acks.length > 0 || this.cache.pending_ask_acks.length > 0 || (listing !== '' && this.cache.pending_acks.length > 0)) void this.collectStarts();
+    }
+    for (const key of this.starts.endedSilently()) {
+      const s = this.sessions.get(key);
+      if (s && s.status !== 'DONE') this.setStatus(s, 'DONE');
+    }
+  }
+
+  /** Sends the sealed list of offered folders when it, or who may read it, has changed. */
+  private publishFolders(): void {
+    const run = async (): Promise<void> => {
+      const creds = loadCredentials(this.home);
+      if (!creds || this.stopped) return;
+      await this.publishKeys(creds);
+      try {
+        const p = await folderPublication(this.home, this.cache.phones, this.trust, creds.pc_device_id);
+        if (p.fingerprint === this.cache.folders_published) return;
+        const sealed = await p.seal();
+        await this.retrying(() => this.cloud.uploadFolders(creds.server_url, creds.token, sealed));
+        this.cache.folders_published = p.fingerprint;
+        this.markDirty();
+        this.log.info('folder_list_sent', { shared: p.fingerprint !== '' });
+      } catch (e) {
+        this.log.warn('folder_list_failed', { code: errorCode(e) });
+      }
+    };
+    this.publishing = this.publishing.then(run, run);
+  }
+
+  /** Sends the public halves of this PC's keys, once per pairing. */
+  private async publishKeys(creds: Credentials): Promise<void> {
+    try {
+      const keys = await this.keys();
+      const published = keys ? `${creds.pc_device_id}|${keys.code}` : '';
+      if (!keys || this.cache.keys_published === published) return;
+      await this.retrying(() => this.cloud.uploadKeys(creds.server_url, creds.token, keys.public));
+      this.cache.keys_published = published;
+      this.markDirty();
+      this.log.info('pc_keys_sent');
+    } catch (e) {
+      this.log.warn('pc_keys_failed', { code: errorCode(e) });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Files a session made (made-files.ts, made-share.ts)
+  // -------------------------------------------------------------------------
+
+  /**
+   * A turn ended: note the files it created or changed in the session's folder. Runs after the hook
+   * has been answered, so it never holds the agent up.
+   */
+  private lookForMadeFiles(s: SessionRecord): void {
+    const since = s.turn_since;
+    const now = this.clock();
+    s.turn_since = now;
+    if (since === undefined || !s.folder || !this.config.share_conversation) return;
+    const folder = s.folder;
+    const transcript = s.transcript_path;
+    const run = async (): Promise<void> => {
+      try {
+        const written = transcript ? await writtenPaths(transcript, since) : [];
+        const r = await findMadeFiles({ folder, sinceMs: since, written });
+        if (r.truncated) this.log.warn('made_files_folder_too_large', { session_id: s.session_id });
+        if (r.files.length === 0 || this.stopped) return;
+        const next = addTurn(s.made ?? [], r.files, Math.floor(now / 1000), () => C.newId(), (name) => C.clean(name, C.MADE_NAME_CHARS).text || 'file');
+        s.made = next.files;
+        s.made_more = (s.made_more ?? 0) + next.dropped;
+        s.made_unsent = true;
+        this.log.info('made_files', { session_id: s.session_id, files: r.files.length });
+        this.markDirty();
+        if (this.sharing()) this.syncSoon(0);
+      } catch (e) {
+        this.log.warn('made_files_failed', { session_id: s.session_id, code: errorCode(e) });
+      }
+    };
+    this.scanChain = this.scanChain.then(run, run);
+  }
+
+  private shareInput(session: SessionRecord, pcDeviceId: string): ShareInput {
+    return { session, phones: this.cache.phones, trust: this.trust, pcDeviceId, log: this.log };
+  }
+
+  /** Sends a session's list, if it has one. Never throws: a list that did not go is tried again after the next sync. */
+  private async shareList(s: SessionRecord): Promise<void> {
+    const creds = loadCredentials(this.home);
+    if (!creds || !this.config.share_conversation) return;
+    try {
+      const unsent = s.made;
+      const keys = await this.keys();
+      await sendMadeList({ ...this.shareInput(s, creds.pc_device_id), ...(keys ? { sign: keys.sign } : {}), upload: (list) => this.retrying(() => this.cloud.uploadMadeList(creds.server_url, creds.token, list)) });
+      if (s.made === unsent) s.made_unsent = false;
+      this.markDirty();
+    } catch (e) {
+      this.log.warn('made_list_failed', { session_id: s.session_id, code: errorCode(e) });
+    }
+  }
+
+  /** After a sync that listed them (so the server knows the sessions), the lists that changed go up. */
+  private shareChangedLists(sessionIds: ReadonlySet<string>): void {
+    for (const s of this.sessions.values()) {
+      if (!s.made_unsent || !sessionIds.has(s.session_id)) continue;
+      const run = async (): Promise<void> => {
+        if (s.made_unsent && !this.stopped) await this.shareList(s);
+      };
+      this.shareChain = this.shareChain.then(run, run);
+    }
+  }
+
+  /** A device asked for a file by its id. Sent in the background, one at a time. */
+  private answerFileRequests(raw: RawSyncResponse): void {
+    const requests = (raw.file_requests ?? [])
+      .slice(0, C.MAX_FILE_REQUESTS_PER_SYNC)
+      .map(readFileRequest)
+      .filter((r): r is NonNullable<ReturnType<typeof readFileRequest>> => r !== null);
+    const creds = loadCredentials(this.home);
+    if (!creds) return;
+    for (const request of requests) {
+      const key = `${request.session_id}|${request.file_id}`;
+      if (this.sendingFiles.has(key)) continue;
+      this.sendingFiles.add(key);
+      const run = async (): Promise<void> => {
+        try {
+          if (this.stopped) return;
+          await this.scanChain;
+          const session = [...this.sessions.values()].find((s) => s.session_id === request.session_id);
+          const post = (body: Parameters<CloudClient['uploadFileChunk']>[2]) => this.retrying(() => this.cloud.uploadFileChunk(creds.server_url, creds.token, body));
+          const outcome =
+            session && this.config.share_conversation
+              ? await sendFile({ ...this.shareInput(session, creds.pc_device_id), fileId: request.file_id, upload: (chunk) => post({ chunk }) })
+              : 'unavailable';
+          if (outcome !== 'sent') this.log.info('file_not_sent', { session_id: request.session_id, reason: outcome });
+          if (outcome === 'unavailable') await post({ unavailable: { session_id: request.session_id, file_id: request.file_id } });
+        } catch (e) {
+          this.log.warn('file_send_failed', { session_id: request.session_id, code: errorCode(e) });
+        } finally {
+          this.sendingFiles.delete(key);
+        }
+      };
+      this.shareChain = this.shareChain.then(run, run);
+    }
   }
 
   /**
@@ -1875,25 +2486,39 @@ export class Daemon {
       .map(readRequest)
       .filter((r): r is NonNullable<ReturnType<typeof readRequest>> => r !== null)
       .slice(0, 10);
-    if (requests.length === 0 || this.answeringConversations) return;
+    if (requests.length === 0) return;
+    const keyOf = (r: (typeof requests)[number]) => `${r.session_id}|${r.seq ?? r.requested_at}`;
+    if (this.answeringConversations) {
+      if (requests.some((r) => !this.conversationBatch.has(keyOf(r)) && !this.answeredConversations.has(keyOf(r)))) this.conversationMissed = true;
+      return;
+    }
     const creds = loadCredentials(this.home);
     if (!creds) return;
     const pcDeviceId = raw.pc_device_id ?? creds.pc_device_id;
     this.answeringConversations = true;
+    this.conversationBatch = new Set(requests.map(keyOf));
     void (async () => {
       try {
         for (const request of requests) {
-          const key = `${request.session_id}|${request.requested_at}`;
+          const key = keyOf(request);
           if (this.answeredConversations.has(key) || this.stopped) continue;
           try {
+            const keys = await this.keys();
             const outcome = await answerRequest({
+              ...(keys ? { sign: keys.sign } : {}),
               request,
               session: [...this.sessions.values()].find((s) => s.session_id === request.session_id) ?? this.seenSessionRecord(request.session_id),
               share: this.config.share_conversation,
               phones: this.cache.phones,
               trust: this.trust,
               pcDeviceId,
-              upload: (page) => this.cloud.uploadConversation(creds.server_url, creds.token, page),
+              upload: async (page) => {
+                // The list of made files goes first, so it is there when the device sees the page.
+                await this.scanChain;
+                const made = [...this.sessions.values()].find((s) => s.session_id === page.session_id);
+                if (made) await this.shareList(made);
+                await this.retrying(() => this.cloud.uploadConversation(creds.server_url, creds.token, page));
+              },
               log: this.log,
               logSkips: !this.reportedConversations.has(key),
             });
@@ -1910,6 +2535,11 @@ export class Daemon {
         }
       } finally {
         this.answeringConversations = false;
+        // One came in while these were being answered: ask for it now, not at the next timer.
+        if (this.conversationMissed) {
+          this.conversationMissed = false;
+          this.syncSoon(0);
+        }
       }
     })();
   }
@@ -1936,6 +2566,8 @@ export class Daemon {
           await this.syncNow();
           r = await this.trustByFingerprint(cmd.fingerprint);
         }
+        // A lock already on for it is held to from the start.
+        if (r.ok) for (const p of this.cache.phones) if (p.lock) await this.trust.applyLock(p.device_id, p.lock);
         return r.ok ? ok({ phone: r.phone }) : fail(r.message);
       }
       case 'untrust': {
@@ -2015,6 +2647,7 @@ export class Daemon {
         server_fingerprint_matches: normalizeFingerprint(p.fingerprint) === normalizeFingerprint(fp),
         trusted: !!t && !t.revoked && normalizeFingerprint(t.fingerprint) === normalizeFingerprint(fp),
         revoked: p.revoked || t?.revoked === true,
+        lock: t?.lock?.on === true,
       });
     }
     for (const t of trusted) {
@@ -2059,7 +2692,8 @@ export class Daemon {
         this.log.info('phone_question_shown', { device_id: next.device_id });
         let answer: PhoneConfirmAnswer = 'unanswered';
         try {
-          answer = await ask({ name, fingerprint: fp });
+          const pcCode = (await this.keys())?.code;
+          answer = await ask({ name, fingerprint: fp, ...(pcCode ? { pcCode } : {}) });
         } catch {
           answer = 'unanswered';
         }
@@ -2118,6 +2752,8 @@ export class Daemon {
     const name = C.oneLine(p.name, C.CAPS.deviceName) || 'Phone';
     this.trust.trust({ device_id: p.device_id, name, jwk: minimalJwk(p.public_key_jwk), fingerprint: fp, trusted_at: this.nowSec() });
     this.log.info('phone_trusted', { device_id: p.device_id });
+    // A newly trusted device can read the folder list from now on.
+    this.publishFolders();
     return { ok: true, phone: { device_id: p.device_id, name, fingerprint: fp } };
   }
 
@@ -2282,6 +2918,12 @@ function readRule(v: unknown): StandingRule | null {
   };
 }
 
+/** The PC's mark on a high-risk tool call, as part of what the device is shown and signs for. */
+function riskMark(tool: string | undefined, input: unknown): { risk?: string } {
+  const risk = riskyTool(tool, input);
+  return risk ? { risk } : {};
+}
+
 function readPhone(v: unknown): PhoneDevicePublic | null {
   if (!isPlainObject(v) || !C.isUuid(v.device_id)) return null;
   const jwk = C.parseJwk(v.public_key_jwk);
@@ -2294,6 +2936,7 @@ function readPhone(v: unknown): PhoneDevicePublic | null {
     created_at: typeof v.created_at === 'number' ? v.created_at : 0,
     revoked: v.revoked === true,
     ...(readingKey(v.reading_key) ? { reading_key: readingKey(v.reading_key)! } : {}),
+    ...(parseLockNotice(v.lock) ? { lock: parseLockNotice(v.lock)! } : {}),
   };
 }
 

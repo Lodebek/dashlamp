@@ -235,3 +235,40 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* The two waiting messages (components/ui/WaitingStatus.tsx): the first from 1.5 s, the second from 5 s. */
+@keyframes wait-show {
+  to { visibility: visible; }
+}
+@keyframes wait-hide {
+  to { visibility: hidden; }
+}
+.wait-first {
+  visibility: hidden;
+  animation: wait-show 1ms linear 1.5s forwards, wait-hide 1ms linear 5s forwards;
+}
+.wait-second {
+  visibility: hidden;
+  animation: wait-show 1ms linear 5s forwards;
+}
+
+/* The public demo: the ring on the one thing to tap, and its nudge when something else is tapped. */
+.demo-ring {
+  border: 3px solid var(--color-amber);
+  animation: demo-pulse 1.4s ease-in-out infinite;
+}
+.demo-nudge {
+  animation: demo-shake 420ms ease-in-out;
+}
+@keyframes demo-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-amber) 65%, transparent); }
+  50% { box-shadow: 0 0 0 9px color-mix(in oklab, var(--color-amber) 0%, transparent); }
+}
+@keyframes demo-shake {
+  0%, 100% { translate: 0 0; }
+  20%, 60% { translate: -9px 0; }
+  40%, 80% { translate: 9px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .demo-ring, .demo-nudge { animation: none; }
+}

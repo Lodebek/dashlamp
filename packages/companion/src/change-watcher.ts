@@ -35,6 +35,8 @@ export interface ChangeWatcherOptions {
   intervalMs: () => number;
   /** How long the cached counter may stay behind the database before it is called broken. */
   staleAfterMs?: number;
+  /** A shorter wait after this many failures in a row, or null for the usual back-off. */
+  retryMs?: (failures: number) => number | null;
   /** Longest wait between looks after repeated failures. */
   maxBackoffMs?: number;
   /** Called once, just after the watcher has stopped itself. */
@@ -154,7 +156,8 @@ export class ChangeWatcher {
     }
     if (gen !== this.generation) return;
     const base = Math.max(20, this.opts.intervalMs());
-    const wait = this.failures === 0 ? base : Math.min(base * 2 ** Math.min(this.failures, 6), this.opts.maxBackoffMs ?? 60_000);
+    const quick = this.failures === 0 ? null : (this.opts.retryMs?.(this.failures) ?? null);
+    const wait = quick !== null ? quick : this.failures === 0 ? base : Math.min(base * 2 ** Math.min(this.failures, 6), this.opts.maxBackoffMs ?? 60_000);
     this.schedule(gen, wait);
   }
 }

@@ -150,6 +150,9 @@ export function createAmplifyAuth(options: AmplifyAuthOptions): AuthProvider {
         return null;
       }
 
+      // The live service calls the claim `sid`; the SDK's types call it `session_id`. Read either.
+      const rawSession = typeof claims.session_id === 'string' ? claims.session_id : claims.sid;
+      const named = typeof rawSession === 'string' && rawSession.length > 0 && rawSession.length <= 200 ? { sessionId: rawSession } : {};
       let authenticatedAt = newestAmrTime(claims.amr);
       let why = Array.isArray(claims.amr) ? 'amr has no timestamps' : 'no amr claim';
       if (authenticatedAt === 0) {
@@ -166,7 +169,7 @@ export function createAmplifyAuth(options: AmplifyAuthOptions): AuthProvider {
         // Claim names only, never values: enough to see what the platform sends without logging a token.
         options.onShapeMismatch?.(`no sign-in time found (${why}; claims: ${Object.keys(claims).sort().join(',')}); recent-sign-in routes will refuse`);
       }
-      return { userId, authenticatedAt };
+      return { userId, authenticatedAt, ...named };
     },
   };
 

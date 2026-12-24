@@ -170,6 +170,7 @@ describe('cli: talking to the daemon', () => {
     await runCli(['install-hooks', '--settings-file', settings, '--home', h.home], io().io);
     const env = { DASHLAMP_PIPE: h.pipe, DASHLAMP_HOME: h.home };
     let o = io(env);
+    o.io!.oneShot = async () => ({ outcome: 'ok', ms: 2000 });
     const code = await runCli(['doctor', '--settings-file', settings, '--hooks-file', path.join(tempDir(), 'none.json')], o.io);
     const text = o.lines.join('\n');
     expect(text).toContain(' ok   Companion running');
@@ -177,13 +178,16 @@ describe('cli: talking to the daemon', () => {
     expect(text).toContain(' ok   Server reachable');
     expect(text).toContain(' ok   Clock in step with the server');
     expect(text).toContain(' ok   Claude Code hooks installed');
+    expect(text).toContain(' ok   Other tools that start Claude by themselves still finish normally');
     expect(text).toContain(' --   Antigravity hooks installed');
     expect(code).toBe(0);
     expect(text).not.toContain(h.cloud.token);
 
     h.cloud.serverTimeOffset = 300;
     o = io(env);
+    o.io!.oneShot = async () => ({ outcome: 'hung', ms: 45_000 });
     expect(await runCli(['doctor', '--settings-file', settings, '--hooks-file', path.join(tempDir(), 'none.json')], o.io)).toBe(1);
+    expect(o.lines.join('\n')).toMatch(/FAIL {2}Other tools that start Claude.*still going after 45\.0 s/);
     expect(o.lines.join('\n')).toMatch(/FAIL {2}Clock in step with the server: This PC's clock is off by -?\d+ s/);
   });
 });

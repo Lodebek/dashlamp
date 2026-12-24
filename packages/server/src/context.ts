@@ -39,6 +39,11 @@ export interface ServerConfig {
   trigram?: boolean;
   rateLimits?: Partial<Record<RateLimitName, RateLimitRule>>;
   /**
+   * The unauthenticated health and keep-alive routes query the database at most once in this
+   * long per server instance, however often they are called. Default 3600.
+   */
+  publicPingSeconds?: number;
+  /**
    * Web Push notifications (src/push). Leave it out and notifications are simply unavailable: the
    * API says so, the web app offers no button, and nothing else changes.
    */
@@ -62,7 +67,7 @@ export interface PushConfig {
   timeoutMs?: number;
 }
 
-export type RateLimitName = 'pairStart' | 'pairClaim' | 'pairApprove' | 'badToken';
+export type RateLimitName = 'pairStart' | 'pairClaim' | 'pairApprove' | 'badToken' | 'browserTabs' | 'healthDb' | 'sweep';
 
 const DEFAULT_LIMITS: Record<RateLimitName, RateLimitRule> = {
   /** A PC asks to pair: 10 per 10 minutes per address. */
@@ -73,6 +78,12 @@ const DEFAULT_LIMITS: Record<RateLimitName, RateLimitRule> = {
   pairApprove: { limit: 10, windowSeconds: 600 },
   /** Malformed, forged or unknown tokens: 20 per minute per address, then refused unread. */
   badToken: { limit: 20, windowSeconds: 60 },
+  /** Chat-tab reports from one account's browsers: they are sent only when something changes. */
+  browserTabs: { limit: 120, windowSeconds: 60 },
+  /** The public "is the service up" check: 6 a minute per address. */
+  healthDb: { limit: 6, windowSeconds: 60 },
+  /** The keep-alive visit (a scheduled job every 6 hours): 6 an hour per address. */
+  sweep: { limit: 6, windowSeconds: 3600 },
 };
 
 export type ResolvedConfig = Required<Omit<ServerConfig, 'trigram' | 'rateLimits' | 'push'>> & {
@@ -96,6 +107,7 @@ export function resolveConfig(c: ServerConfig): ResolvedConfig {
     maxMcpTokens: c.maxMcpTokens ?? 20,
     maxProposedDecisions: c.maxProposedDecisions ?? 50,
     maxParkedIdeas: c.maxParkedIdeas ?? 500,
+    publicPingSeconds: c.publicPingSeconds ?? 3600,
     trigram: c.trigram,
     rateLimits: { ...DEFAULT_LIMITS, ...(c.rateLimits ?? {}) },
   };
@@ -111,6 +123,8 @@ export interface Services {
   limits: Record<RateLimitName, RateLimiter>;
   /** Cached answer to "is pg_trgm installed?". */
   trigram: Promise<boolean> | null;
+  /** The last successful public database ping by this instance (routes/health.ts), or null. */
+  ping: { atMs: number; dbMs: number } | null;
   /** Web Push, or null when this server has no VAPID keys (notifications unavailable). */
   push: PushService | null;
 }
@@ -142,4 +156,6 @@ export interface Ctx {
   now(): number;
   /** The account this request acts for, set by the guards once the caller has proved who it is. */
   owner: string | null;
+  /** The lock that is on for the browser asking, once requireUser has looked (null: none). */
+  lock?: import('./data/locks.js').LockRow | null;
 }

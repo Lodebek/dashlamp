@@ -3,7 +3,7 @@
 import { isUuid } from './encoding.js';
 import { scrub } from './scrub.js';
 import { capText, sanitizeLine, sanitizeText } from './text.js';
-import {
+import { NO_REPLY_REASONS,
   CAPS,
   type AdapterId,
   type QuestionOption,
@@ -90,6 +90,7 @@ const WAIT_KINDS: readonly WaitKind[] = ['stop', 'permission', 'question'];
 const DETAIL_LIMITS = {
   tool: 100,
   summary: 800,
+  risk: 80,
   questions: 4,
   options: 8,
   question: 500,
@@ -151,7 +152,7 @@ function clean(value: string, max: number, oneLine: boolean, c: Cleaning): strin
 export function validateSessionSnapshot(x: unknown): SessionSnapshot | null {
   if (!isPlainObject(x)) return null;
   const { session_id, adapter, project_slug, title, status, current_task, last_event_seq, updated_at } = x;
-  const { finished_at, unread_since, failed, ran_seconds, ready } = x;
+  const { finished_at, unread_since, failed, ran_seconds, ready, can_end } = x;
   if (!isUuid(session_id) || !isMember(ADAPTERS, adapter) || !isProjectSlug(project_slug)) return null;
   if (typeof title !== 'string' || !isMember(PC_STATUSES, status) || !isOptionalString(current_task)) return null;
   if (!isNonNegativeInt(last_event_seq) || !isNonNegativeInt(updated_at)) return null;
@@ -159,6 +160,7 @@ export function validateSessionSnapshot(x: unknown): SessionSnapshot | null {
   if (unread_since !== undefined && unread_since !== null && !isNonNegativeInt(unread_since)) return null;
   if (failed !== undefined && typeof failed !== 'boolean') return null;
   if (ready !== undefined && typeof ready !== 'boolean') return null;
+  if (can_end !== undefined && typeof can_end !== 'boolean') return null;
   if (ran_seconds !== undefined && (!isNonNegativeInt(ran_seconds) || ran_seconds > MAX_RAN_SECONDS)) return null;
   const found = newCleaning();
   const out: SessionSnapshot = {
@@ -175,6 +177,9 @@ export function validateSessionSnapshot(x: unknown): SessionSnapshot | null {
   if (unread_since !== undefined) out.unread_since = unread_since;
   if (failed === true) out.failed = true;
   if (ready === true) out.ready = true;
+  if (can_end === true) out.can_end = true;
+  // A reason this side does not know (a newer PC program) is left out, never a reason to refuse the sync.
+  if (isMember(NO_REPLY_REASONS, x.no_reply)) out.no_reply = x.no_reply;
   if (ran_seconds !== undefined) out.ran_seconds = ran_seconds;
   return out;
 }
@@ -214,11 +219,12 @@ function cleanDetail(kind: WaitKind, detail: unknown, found: Cleaning): WaitSnap
     case 'stop':
       return {};
     case 'permission': {
-      const { tool, summary } = detail;
-      if (!isOptionalString(tool) || !isOptionalString(summary)) return null;
+      const { tool, summary, risk } = detail;
+      if (!isOptionalString(tool) || !isOptionalString(summary) || !isOptionalString(risk)) return null;
       const out: WaitSnapshot['detail'] = {};
       if (typeof tool === 'string') out.tool = clean(tool, DETAIL_LIMITS.tool, true, found);
       if (typeof summary === 'string') out.summary = clean(summary, DETAIL_LIMITS.summary, false, found);
+      if (typeof risk === 'string') out.risk = clean(risk, DETAIL_LIMITS.risk, true, found);
       return out;
     }
     case 'question': {

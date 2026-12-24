@@ -49,7 +49,15 @@ function slotOf(reg) {
   }
 }
 
+/** A run with nobody at it (../hook.mjs, unattended). Waiting here would stop it from finishing. */
+function unattended(env) {
+  const attended = env.CLAUDE_CODE_SESSION_ATTENDED;
+  if (attended !== undefined && attended !== '') return attended === '0';
+  return String(env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk-');
+}
+
 function main() {
+  if (unattended(process.env)) return process.exit(0);
   const home = process.argv[2];
   if (!home || !fs.existsSync(home) || !fs.statSync(home).isDirectory()) return process.exit(0);
   let sid;

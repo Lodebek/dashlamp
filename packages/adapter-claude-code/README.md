@@ -16,6 +16,15 @@ The hook script Claude Code runs, and the installer that registers it.
 | `PermissionRequest` for the `AskUserQuestion` tool (a question box) | `answers` | `decision.behavior: "allow"` with `decision.updatedInput` = the original input plus `answers` |
 | anything | `pass` | nothing, exit 0 |
 
+**Runs with nobody at them are left alone.** `claude -p`, piped input and SDK programs that start
+Claude by themselves report nothing, are not listed, are never held and get no listener, so they finish
+as they would without DashLamp. The signal is `CLAUDE_CODE_SESSION_ATTENDED=0`, which Claude Code gives
+its hooks (`1` in a terminal or an editor panel). A long-lived stream-JSON session started by a program
+looks the same; set `DASHLAMP_CONNECT=1` in its environment to have its questions and permission
+requests reach your phone. It still gets no standing listener, so it cannot be sent a message while
+idle. A one-shot started from inside such a session inherits the variable, so set it only on hosts
+that need it.
+
 It fails open: if the companion is not running (300 ms to connect), does not answer in time, or answers something that does not fit the event, the hook prints nothing and exits 0. It never prints partial JSON.
 
 ## What the installer does

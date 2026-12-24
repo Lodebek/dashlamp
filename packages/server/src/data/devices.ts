@@ -1,5 +1,5 @@
 /** Devices (PCs and phones), pairing approval and API tokens. Owner-scoped: ownerId is always $1. */
-import type { PhoneDevicePublic, PublicKeyJwk, ReadingKeyPublic } from '@dashlamp/core';
+import type { PcPublicKeys, PhoneDevicePublic, PublicKeyJwk, ReadingKeyPublic, LockNotice } from '@dashlamp/core';
 import type { Queryable } from '../db/types.js';
 import { ep, num, numOrNull, translating } from './shared.js';
 
@@ -11,6 +11,8 @@ export interface PcRow {
   created_at: number;
   last_seen_at: number | null;
   revoked: boolean;
+  /** The public halves of the PC's own keys, once it has published them. */
+  keys?: PcPublicKeys;
 }
 
 interface PhoneRowRaw {
@@ -69,7 +71,17 @@ export async function listPhones(ownerId: string, db: Queryable): Promise<PhoneD
       order by created_at, id`,
     [ownerId],
   );
-  return rows.map(toPhone);
+  const phones = rows.map(toPhone);
+  // What each device says about its lock, for the person's PCs to check for themselves.
+  const { rows: locks } = await db.query<{ device_id: string; notice: LockNotice }>(
+    `select device_id, notice from public.device_locks where owner_id = $1`,
+    [ownerId],
+  );
+  const notices = new Map(locks.map((l) => [l.device_id, l.notice]));
+  return phones.map((p) => {
+    const lock = notices.get(p.device_id);
+    return lock ? { ...p, lock } : p;
+  });
 }
 
 /**
@@ -99,7 +111,9 @@ export async function saveReadingKey(
  */
 export async function phonesMark(ownerId: string, db: Queryable): Promise<string> {
   const { rows } = await db.query<{ n: string | number; r: string | number; newest: string | number | null }>(
-    `select count(*) as n, count(revoked_at) as r, floor(extract(epoch from max(created_at)))::float8 as newest
+    `select count(*) as n, count(revoked_at) as r,
+            floor(extract(epoch from greatest(max(created_at),
+              (select max(l.updated_at) from public.device_locks l where l.owner_id = $1))))::float8 as newest
        from public.devices
       where owner_id = $1 and kind = 'phone'`,
     [ownerId],
@@ -109,15 +123,23 @@ export async function phonesMark(ownerId: string, db: Queryable): Promise<string
 }
 
 export async function listPcs(ownerId: string, db: Queryable): Promise<PcRow[]> {
-  const { rows } = await db.query<PcRow>(
+  const { rows } = await db.query<PcRow & { pc_keys: PcPublicKeys | null }>(
     `select id as device_id, name, platform, away, ${ep('created_at')}, ${ep('last_seen_at')},
-            (revoked_at is not null) as revoked
+            (revoked_at is not null) as revoked, pc_keys
        from public.devices
       where owner_id = $1 and kind = 'pc'
       order by created_at, id`,
     [ownerId],
   );
-  return rows.map((r) => ({ ...r, created_at: num(r.created_at), last_seen_at: numOrNull(r.last_seen_at) }));
+  return rows.map(({ pc_keys, ...r }) => ({ ...r, created_at: num(r.created_at), last_seen_at: numOrNull(r.last_seen_at), ...(pc_keys ? { keys: pc_keys } : {}) }));
+}
+
+export async function savePcKeys(ownerId: string, db: Queryable, pcId: string, keys: PcPublicKeys): Promise<void> {
+  await db.query(`update public.devices set pc_keys = $3::jsonb where owner_id = $1 and id = $2 and kind = 'pc' and revoked_at is null`, [
+    ownerId,
+    pcId,
+    JSON.stringify(keys),
+  ]);
 }
 
 export interface DeviceRef {

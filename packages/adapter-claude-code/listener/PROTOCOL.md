@@ -12,6 +12,11 @@ the DashLamp home (`DASHLAMP_HOME`, default `~/.dashlamp`), created private to t
 - `<session>` is 1 to 64 characters of `0-9 a-f A-F -`; anything else is refused by every implementation
   before it reaches a file name. `<slot>` is 32 lowercase hex characters made by the listener.
 
+A run with nobody at it gets no listener: every implementation exits 0 at once, before reading stdin,
+when `CLAUDE_CODE_SESSION_ATTENDED` is `0`, or is unset and `CLAUDE_CODE_ENTRYPOINT` starts with
+`sdk-`. Claude Code waits for a SessionStart listener before a print-mode run does anything, so a
+listener that waited there would hang the run for seven days. `DASHLAMP_CONNECT` does not change this.
+
 Listener: reads the hook JSON from stdin (`session_id`), validates it, exits 0 if the home is missing or a
 live registration of another process exists; otherwise registers a fresh slot and checks once a second:
 home gone or registration replaced by another slot -> exit 0; delivery present -> read it (up to 64 KB),

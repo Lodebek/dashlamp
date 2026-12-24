@@ -8,6 +8,7 @@ import type {
   DecisionEvent,
   DecisionScope,
   DecisionStatus,
+  NoReply,
   PhoneDevicePublic,
   ReadingKeyPublic,
   Sealed,
@@ -85,6 +86,24 @@ export interface QueueSession {
   ran_seconds: number | null;
   /** Open and never given a turn: grey, but "Ready", not "Idle". */
   ready: boolean;
+  /** Started from a device and still running, so a device can end it. */
+  can_end?: boolean;
+  /** Why it cannot be answered from a device (core NoReply). */
+  no_reply?: NoReply;
+}
+
+/**
+ * One AI chat tab the browser extension reported. Shaped like a session so the page can group it
+ * the same way: `session_id` is the tab's id, `pc_device_id` the browser's, `adapter` 'browser'.
+ * It never has a wait and nothing can be sent to it.
+ */
+export interface BrowserSession extends QueueSession {
+  browser: { site: string; browser_name: string; device_name: string };
+}
+
+/** POST /api/v1/me/browser-tabs */
+export interface BrowserTabsResponse {
+  stored: number;
 }
 
 export interface QueueWait extends WaitSnapshot {
@@ -102,6 +121,8 @@ export interface QueueResponse {
   phones: PhoneDevicePublic[];
   /** Waiting sessions first (oldest wait first), then working, idle, unresponsive, done. */
   sessions: QueueSession[];
+  /** Chat tabs from the browser extension, in the order of `sessions`. Absent from an older server. */
+  browser_sessions?: BrowserSession[];
   waits: QueueWait[];
   /** The 20 most recent replies and what became of them. */
   replies: ReplyInfo[];
@@ -180,6 +201,8 @@ export interface LookingResponse {
 
 export interface ConversationAskResponse {
   requested_at: number;
+  /** This request's number: a page whose `answers` is at least this was made for it or later. */
+  request: number;
   /** The PC that will be asked. */
   pc_device_id: string;
 }
@@ -190,6 +213,9 @@ export interface ConversationPageInfo {
   total: number;
   sealed: Sealed;
   uploaded_at: number;
+  signature?: string;
+  /** The number of the request this page answers; absent from an older PC program. */
+  answers?: number;
 }
 
 /** GET /api/v1/me/sessions/:session_id/conversation */
@@ -199,6 +225,51 @@ export interface ConversationReadResponse {
   pages: ConversationPageInfo[];
   /** True while a request newer than two minutes is still waiting for the PC. */
   pending: boolean;
+  /** The sealed list of files the session made (core MadeList), when the PC has sent one in the last hour. */
+  files: { sealed: Sealed; uploaded_at: number; signature?: string } | null;
+}
+
+/** POST/GET/DELETE /api/v1/me/drops and POST .../chunks: one send of added files. */
+export interface DropResponse {
+  request_id: string;
+  pc_device_id: string;
+  status: 'uploading' | 'ready' | 'taken' | 'added' | 'refused' | 'withdrawn';
+  /** core DropRefusal, when refused. */
+  reason: string | null;
+  /** Which file the reason is about, counted from 0. */
+  file: number | null;
+  /** Added, and the session hears of it when it stops. */
+  held: boolean;
+  /** Chunks the server has, as [file, part]. */
+  have: [number, number][];
+}
+
+/** POST /api/v1/me/sessions/:session_id/files/:file_id */
+export interface FileAskResponse {
+  /** The PC that will be asked. */
+  pc_device_id: string;
+}
+
+/** GET /api/v1/me/sessions/:session_id/files/:file_id */
+export interface FileStatusResponse {
+  pc_device_id: string;
+  /** How many chunks the file has (0 while none has arrived), its size, and how many are here. */
+  parts: number;
+  size: number;
+  have: number;
+  /** A request is still open for the PC to answer. */
+  pending: boolean;
+  /** Why the request will not be answered. */
+  refused: 'too_much_waiting' | 'gone' | null;
+}
+
+/** GET /api/v1/me/sessions/:session_id/files/:file_id/chunks/:part */
+export interface FileChunkResponse {
+  pc_device_id: string;
+  part: number;
+  parts: number;
+  size: number;
+  sealed: Sealed;
 }
 
 /** POST /api/v1/pc/conversation */
@@ -364,4 +435,31 @@ export interface HealthDbResponse {
   db: 'up';
   /** Round trip of one trivial query, in milliseconds, measured on the server. */
   db_ms: number;
+  /** Seconds since that query ran. Results are kept for a while, so this is often not 0. */
+  age_s: number;
+}
+
+// -- starting a session from a device -----------------------------------------
+
+export interface FoldersResponse {
+  /** Each PC's offered folders, sealed for the person's trusted devices. */
+  folders: { pc_device_id: string; sealed: Sealed }[];
+}
+
+export interface StartResponse {
+  request_id: string;
+  pc_device_id: string;
+  status: 'queued' | 'taken' | 'started' | 'refused' | 'withdrawn' | 'expired';
+  /** A StartRefusal code when refused. */
+  reason: string | null;
+  session_id: string | null;
+}
+
+/** POST /api/v1/me/asks and GET /api/v1/me/asks/:id */
+export interface AskResponse {
+  request_id: string;
+  pc_device_id: string;
+  kind: 'end' | 'show_code';
+  status: 'queued' | 'taken' | 'done' | 'refused' | 'expired';
+  reason: string | null;
 }

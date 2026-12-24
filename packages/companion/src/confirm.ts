@@ -17,6 +17,8 @@ export interface PhoneToConfirm {
   name: string;
   /** Computed on this PC from the key it received: 20 hex digits in groups of four. */
   fingerprint: string;
+  /** The code of this PC's own keys, which the device will ask the person to compare. */
+  pcCode?: string;
 }
 
 export type PhoneConfirmAnswer = 'yes' | 'no' | 'unanswered';
@@ -35,7 +37,14 @@ export function confirmText(phone: PhoneToConfirm): string {
     '',
     'Look at the device. Press Yes only if it shows exactly this code.',
     'Press No if the code is different, or if you did not just pair a device.',
+    ...(phone.pcCode ? ['', `This computer's code: ${phone.pcCode.replace(/-/g, '  ')}`, 'The device will ask you to compare this one too.'] : []),
   ].join('\n');
+}
+
+export const CODE_TITLE = "DashLamp: this computer's code";
+
+export function codeText(deviceName: string): string {
+  return `Compare this with the code on ${deviceName}. If they match, press Yes on that device.`;
 }
 
 /**
@@ -50,8 +59,10 @@ export function confirmText(phone: PhoneToConfirm): string {
  */
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+$codeOnly = $env:DASHLAMP_CONFIRM_MODE -eq 'code'
 $name = $env:DASHLAMP_CONFIRM_NAME
 $code = $env:DASHLAMP_CONFIRM_CODE
+$pcCode = $env:DASHLAMP_CONFIRM_PC_CODE
 $seconds = [int]$env:DASHLAMP_CONFIRM_SECONDS
 $preview = $env:DASHLAMP_CONFIRM_PREVIEW
 try {
@@ -122,17 +133,18 @@ try {
         <Ellipse Width="10" Height="10" Fill="$($c.accent)" VerticalAlignment="Center"/>
         <TextBlock Text="DashLamp" Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold" Foreground="$($c.ink2)" VerticalAlignment="Center"/>
       </StackPanel>
-      <TextBlock Text="Is this device yours?" Margin="0,14,0,0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="$($c.ink)"/>
+      <TextBlock x:Name="Heading" Text="Is this device yours?" Margin="0,14,0,0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" Foreground="$($c.ink)"/>
       <TextBlock x:Name="Lead" Margin="0,8,0,0" FontSize="14.5" LineHeight="21" TextWrapping="Wrap" Foreground="$($c.ink2)"/>
       <Border Margin="0,18,0,0" Padding="18,14,18,16" CornerRadius="12" Background="$($c.surface2)">
         <StackPanel>
-          <TextBlock Text="The code this PC received" FontSize="12.5" Foreground="$($c.ink2)"/>
+          <TextBlock x:Name="Label" Text="The code this PC received" FontSize="12.5" Foreground="$($c.ink2)"/>
           <Viewbox Margin="0,8,0,0" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center">
             <TextBlock x:Name="Code" FontFamily="Cascadia Mono, Consolas" FontSize="23" FontWeight="SemiBold" Foreground="$($c.ink)"/>
           </Viewbox>
+          <TextBlock x:Name="PcLine" Margin="0,10,0,0" FontSize="12.5" TextWrapping="Wrap" Foreground="$($c.ink2)" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
-      <TextBlock Margin="0,16,0,0" FontSize="14.5" LineHeight="21" TextWrapping="Wrap" Foreground="$($c.ink)"
+      <TextBlock x:Name="Ask" Margin="0,16,0,0" FontSize="14.5" LineHeight="21" TextWrapping="Wrap" Foreground="$($c.ink)"
                  Text="Look at the device. Press Yes only if it shows exactly this code. If the code is different, or you did not just pair a device, press No."/>
       <Grid Margin="0,20,0,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -147,8 +159,27 @@ try {
   $window = [Windows.Markup.XamlReader]::Parse($xaml)
   $window.FindName('Lead').Text = [char]0x201C + $name + [char]0x201D + ' was just added to your DashLamp account. It is asking to send replies to the agents on this PC.'
   $window.FindName('Code').Text = ($code -replace '-', '  ')
+  if ($pcCode) {
+    $window.FindName('PcLine').Text = "This computer's code: " + ($pcCode -replace '-', '  ') + '. The device will ask you to compare this one too.'
+    $window.FindName('PcLine').Visibility = 'Visible'
+  }
   $mins = [Math]::Max(1, [int][Math]::Round($seconds / 60))
   $window.FindName('Foot').Text = "Nothing is trusted unless you press Yes. This window closes by itself after $mins minute$(if ($mins -ne 1) {'s'})."
+  if ($codeOnly) {
+    # The same window, showing this computer's code large, with one button.
+    $window.Title = $env:DASHLAMP_CONFIRM_TITLE
+    $window.FindName('Heading').Text = "This computer's code"
+    $window.FindName('Lead').Text = $env:DASHLAMP_CONFIRM_TEXT
+    $window.FindName('Label').Visibility = 'Collapsed'
+    $window.FindName('Code').Text = ($code -replace '-', '  ')
+    $window.FindName('Code').FontSize = 34
+    $window.FindName('Ask').Visibility = 'Collapsed'
+    $window.FindName('PcLine').Visibility = 'Collapsed'
+    $window.FindName('Yes').Visibility = 'Collapsed'
+    [Windows.Controls.Grid]::SetColumnSpan($window.FindName('No'), 3)
+    $window.FindName('No').Content = 'Close'
+    $window.FindName('Foot').Text = "This window closes by itself after $mins minutes."
+  }
   if ($preview) {
     $root = $window.Content
     $window.Content = $null
@@ -183,7 +214,11 @@ try {
 } catch {
   if ($preview -or $env:DASHLAMP_CONFIRM_NO_FALLBACK) { [Console]::Out.Write("failed=$($_.Exception.Message)"); exit 1 }
   $shell = New-Object -ComObject WScript.Shell
-  $r = $shell.Popup($env:DASHLAMP_CONFIRM_TEXT, $seconds, $env:DASHLAMP_CONFIRM_TITLE, 4 + 32 + 256 + 4096 + 65536)
+  if ($codeOnly) {
+    $r = $shell.Popup($env:DASHLAMP_CONFIRM_TEXT + [Environment]::NewLine + [Environment]::NewLine + ($code -replace '-', '  '), $seconds, $env:DASHLAMP_CONFIRM_TITLE, 0 + 64 + 4096 + 65536)
+  } else {
+    $r = $shell.Popup($env:DASHLAMP_CONFIRM_TEXT, $seconds, $env:DASHLAMP_CONFIRM_TITLE, 4 + 32 + 256 + 4096 + 65536)
+  }
   [Console]::Out.Write("answer=$r")
 }
 `;
@@ -213,6 +248,7 @@ export function windowsPhoneConfirm(timeoutSeconds = 600, title = CONFIRM_TITLE,
               DASHLAMP_CONFIRM_SECONDS: String(timeoutSeconds),
               DASHLAMP_CONFIRM_NAME: phone.name,
               DASHLAMP_CONFIRM_CODE: phone.fingerprint,
+              DASHLAMP_CONFIRM_PC_CODE: phone.pcCode ?? '',
               ...extraEnv,
             },
           },
@@ -242,4 +278,43 @@ export function defaultPhoneConfirm(): PhoneConfirm | null {
   // without it except by `dashlamp trust <fingerprint>`.
   if (process.env.DASHLAMP_CONFIRM_WINDOW === 'off') return null;
   return process.platform === 'win32' ? windowsPhoneConfirm() : null;
+}
+
+/** What the code window is told, all in environment variables, never in the command. */
+export function codeWindowEnv(deviceName: string, pcCode: string): Record<string, string> {
+  return {
+    DASHLAMP_CONFIRM_MODE: 'code',
+    DASHLAMP_CONFIRM_TITLE: CODE_TITLE,
+    DASHLAMP_CONFIRM_TEXT: codeText(deviceName),
+    DASHLAMP_CONFIRM_CODE: pcCode,
+    DASHLAMP_CONFIRM_SECONDS: '600',
+  };
+}
+
+/** Puts this computer's code on its own screen. True when the window was started. */
+export type CodeWindow = (deviceName: string, pcCode: string) => Promise<boolean>;
+
+export function windowsCodeWindow(): CodeWindow {
+  return (deviceName, pcCode) =>
+    new Promise<boolean>((resolve) => {
+      try {
+        const child = spawn(
+          'powershell.exe',
+          ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')],
+          { windowsHide: true, stdio: 'ignore', env: { ...process.env, ...codeWindowEnv(deviceName, pcCode) } },
+        );
+        child.on('error', () => resolve(false));
+        child.on('spawn', () => resolve(true));
+        setTimeout(() => child.kill(), 620_000).unref();
+        child.unref();
+      } catch {
+        resolve(false);
+      }
+    });
+}
+
+/** The window where this PC can show one; elsewhere null, and `dashlamp fingerprint` is the way. */
+export function defaultCodeWindow(): CodeWindow | null {
+  if (process.env.DASHLAMP_CONFIRM_WINDOW === 'off') return null;
+  return process.platform === 'win32' ? windowsCodeWindow() : null;
 }

@@ -4,6 +4,8 @@ export interface SessionUser {
   userId: string;
   /** When this person last proved who they are (unix seconds). Drives "recent sign-in" checks. */
   authenticatedAt: number;
+  /** Names this sign-in session, when the platform says. A device lock holds the sessions made on it. */
+  sessionId?: string;
 }
 
 export interface AuthProvider {

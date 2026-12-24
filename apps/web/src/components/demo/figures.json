@@ -1,0 +1,8 @@
+{
+  "comment": "The two figures the added spreadsheets change. Each pair is the same number of characters, so the page can swap them inside the first deck without breaking the file.",
+  "changes": [
+    { "what": "September revenue", "from": "$418,000", "to": "$436,500" },
+    { "what": "Quarter total", "from": "$1,204,000", "to": "$1,222,500" }
+  ],
+  "septemberBar": { "from": 251, "to": 262 }
+}

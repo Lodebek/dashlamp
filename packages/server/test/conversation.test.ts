@@ -256,7 +256,7 @@ describe('requests', () => {
     expect(asked.body).toMatchObject({ requested_at: h.now(), pc_device_id: r.pc.pcId });
 
     const mine = await h.sync(r.pc, { sessions: [{ ...session(), session_id: r.sessionId }] });
-    expect(mine.body.conversation_requests).toEqual([{ session_id: r.sessionId, before: 7, requested_at: h.now() }]);
+    expect(mine.body.conversation_requests).toEqual([{ session_id: r.sessionId, before: 7, requested_at: h.now(), seq: asked.body.request }]);
     expect((await h.sync(otherPc)).body.conversation_requests).toEqual([]);
     expect((await h.sync(other.pc)).body.conversation_requests).toEqual([]);
 
@@ -272,7 +272,30 @@ describe('requests', () => {
     const rows = await h.sql('select 1 from public.conversation_requests where owner_id = $1', [r.user]);
     expect(rows).toHaveLength(1);
     const sync = await h.sync(r.pc, { sessions: [{ ...session(), session_id: r.sessionId }] });
-    expect(sync.body.conversation_requests).toEqual([{ session_id: r.sessionId, before: null, requested_at: h.now() }]);
+    expect(sync.body.conversation_requests).toEqual([{ session_id: r.sessionId, before: null, requested_at: h.now(), seq: expect.any(Number) }]);
+  });
+
+  it('a page made for an earlier request leaves a later one waiting, and says which it answers', async () => {
+    const r = await reader('dana');
+    const list = async () => (await h.sync(r.pc, { sessions: [{ ...session(), session_id: r.sessionId }] })).body.conversation_requests;
+    const first = (await ask(r.user, r.sessionId)).body.request as number;
+    const second = (await ask(r.user, r.sessionId)).body.request as number;
+    expect(second).toBeGreaterThan(first);
+
+    // The PC was still answering the first when the second came, in the same second.
+    expect((await upload(r.pc, { ...(await sealedPage(r)), answers: first })).status).toBe(200);
+    expect((await read(r.user, r.sessionId)).body.pages[0].answers).toBe(first);
+    expect(await list()).toHaveLength(1);
+
+    expect((await upload(r.pc, { ...(await sealedPage(r)), answers: second })).status).toBe(200);
+    expect((await read(r.user, r.sessionId)).body.pages[0].answers).toBe(second);
+    expect(await list()).toEqual([]);
+
+    // A PC program from before sends no number.
+    await ask(r.user, r.sessionId);
+    expect((await upload(r.pc, await sealedPage(r))).status).toBe(200);
+    expect((await read(r.user, r.sessionId)).body.pages[0]).not.toHaveProperty('answers');
+    expect(await list()).toEqual([]);
   });
 
   it('a request nobody answered stops being listed after two minutes', async () => {

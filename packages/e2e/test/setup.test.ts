@@ -47,7 +47,7 @@ describe.skipIf(!ON)('one-command setup on a second PC', () => {
     settingsFile = path.join(tmp, 'claude', 'settings.json');
     fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
     // The background companion must not open the real "Is this device yours?" window during a test.
-    env = { ...process.env, DASHLAMP_PIPE: '', DASHLAMP_CONFIRM_WINDOW: 'off' };
+    env = { ...process.env, DASHLAMP_PIPE: '', DASHLAMP_CONFIRM_WINDOW: 'off', DASHLAMP_SESSION_WINDOW: 'off' };
     delete env.DASHLAMP_HOME;
   });
 

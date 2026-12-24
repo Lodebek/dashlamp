@@ -6,12 +6,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { needsYou, readCounter, readQueue } from '../src/lib/queue.js';
-import { mayAsk, originMatches, parseSiteAddress } from '../src/lib/site.js';
+import { allowedPatterns, mayAsk, originMatches, parseSiteAddress } from '../src/lib/site.js';
 import { checkManifest } from '../store/build-zip.mjs';
 import { SRC } from '../scripts/files.mjs';
 
 const manifest = JSON.parse(readFileSync(join(SRC, 'manifest.json'), 'utf8'));
-const STORE = manifest.optional_host_permissions;
+const STORE = allowedPatterns(manifest);
 
 test('a typed address becomes the site origin', () => {
   assert.deepEqual(parseSiteAddress('preview-ab12--my-desk.amplify.app'), { ok: true, origin: 'https://preview-ab12--my-desk.amplify.app' });
@@ -41,9 +41,14 @@ test('match patterns: a pattern without a port matches any port', () => {
 
 test('the store manifest passes the store checks; a manifest with localhost does not', () => {
   assert.deepEqual(checkManifest(manifest), []);
-  const dev = { ...manifest, optional_host_permissions: [...STORE, 'http://localhost/*'] };
+  const dev = { ...manifest, optional_host_permissions: [...manifest.optional_host_permissions, 'http://localhost/*'] };
   assert.match(checkManifest(dev).join('\n'), /localhost/);
   assert.match(checkManifest({ ...manifest, permissions: [...manifest.permissions, 'tabs'] }).join('\n'), /tabs/);
+  assert.match(checkManifest({ ...manifest, host_permissions: ['https://claude.ai/*'] }).join('\n'), /host_permissions/);
+  assert.match(checkManifest({ ...manifest, content_scripts: [] }).join('\n'), /content_scripts/);
+  assert.match(checkManifest({ ...manifest, optional_host_permissions: ['https://*/*'] }).join('\n'), /neither/);
+  assert.match(checkManifest({ ...manifest, optional_permissions: ['scripting', 'tabs'] }).join('\n'), /optional permission "tabs"/);
+  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'notifications'], 'nothing more is granted at install than the light needs');
 });
 
 const PC = 'pc-1';

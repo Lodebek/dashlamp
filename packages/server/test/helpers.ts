@@ -392,7 +392,8 @@ export async function snapshotOwner(h: Harness, owner: string): Promise<string> 
     'parking_lot',
     'push_subscriptions',
     'conversation_requests',
-    'conversation_pages',
+    'conversation_pages', 'made_lists', 'file_requests', 'file_chunks',
+    'start_requests', 'folder_lists', 'drop_requests', 'drop_chunks', 'pc_asks',
   ];
   const out: Record<string, unknown> = {};
   for (const t of tables) {

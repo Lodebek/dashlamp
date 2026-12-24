@@ -8,7 +8,11 @@ import { Button } from '@/components/ui/Button';
 import { Card, SectionHeading } from '@/components/ui/Card';
 import { Icon } from '@/components/ui/icons';
 import { Sheet } from '@/components/ui/Sheet';
+import { SettingRow } from '@/components/ui/SettingRow';
+import { usePreviewPref } from '@/lib/preview-pref';
 import { InstallCard } from './InstallCard';
+import { LockSettings } from './LockSettings';
+import { SlowLoadsCard } from './SlowLoadsCard';
 
 export interface SettingsScreenProps {
   /** What gets pushed and when (the container supplies it). */
@@ -36,6 +40,10 @@ export function SettingsScreen({ notifications, notifySettings }: SettingsScreen
           </section>
         ) : null}
 
+        <LockSettings />
+
+        <FilePreviews />
+
         <InstallCard />
 
         {/* Phones have no side rail, so signing out lives here. */}
@@ -61,10 +69,29 @@ export function SettingsScreen({ notifications, notifySettings }: SettingsScreen
             </Button>
           </Card>
         </section>
+
+        <SlowLoadsCard />
       </PageBody>
 
       <CloudDataSheet open={cloudOpen} onClose={() => setCloudOpen(false)} />
     </>
+  );
+}
+
+function FilePreviews() {
+  const [auto, setAuto] = usePreviewPref();
+  return (
+    <section aria-labelledby="files-h" className="mt-8">
+      <SectionHeading id="files-h">Files</SectionHeading>
+      <Card>
+        <SettingRow
+          label="Preview files automatically"
+          hint="On this device: a picture or PDF up to 3 MB is fetched from your computer, sealed, when its conversation is on screen."
+          checked={auto}
+          onChange={setAuto}
+        />
+      </Card>
+    </section>
   );
 }
 

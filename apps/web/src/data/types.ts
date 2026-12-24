@@ -16,6 +16,7 @@ import type {
   Uuid,
   WaitSnapshot,
 } from '@/lib/core';
+import type { MadeFile, PcPublicKeys } from '@/lib/core';
 import type { OpenedPage } from '@/lib/conversation-merge';
 import type { RefusalReason } from '@/lib/reasons';
 
@@ -65,6 +66,8 @@ export interface PcView {
   /** As last reported by the PC. While at the desk, nothing new leaves the PC. */
   away: boolean;
   revoked: boolean;
+  /** The computer's published public keys, when it has published usable ones. */
+  keys?: PcPublicKeys;
 }
 
 export interface PhoneView {
@@ -104,6 +107,15 @@ export interface QueueItem {
   pc_device_id: Uuid;
   /** The open wait, if the session is waiting on the user. */
   wait: WaitSnapshot | null;
+  /** Set for a chat tab the browser extension reported: what the row is called instead of a tool and a PC. */
+  browser?: BrowserOrigin;
+}
+
+export interface BrowserOrigin {
+  /** The site's name, e.g. "Claude". */
+  site: string;
+  /** e.g. "Chrome on Windows PC". */
+  device: string;
 }
 
 export interface QueueView {
@@ -161,6 +173,8 @@ export interface SessionDetailView {
    */
   closed?: { reason: WaitClosedReason; by?: string; at: UnixSeconds };
   last_reply: ReplyStatusView | null;
+  /** Set for a browser chat tab: the page shows state and title, and nothing else. */
+  browser?: BrowserOrigin;
 }
 
 export interface SendReplyInput {
@@ -264,6 +278,10 @@ export interface ConversationView {
   pending: boolean;
   /** Pages the cloud holds that this device could not open. */
   unreadable: number;
+  /** Pages and lists left out because the computer confirmed on this device did not sign them. */
+  refused: number;
+  /** The list of files the session made, opened here; null when there is none this device can read. */
+  made: { files: MadeFile[]; more: number; uploaded_at: UnixSeconds } | null;
 }
 
 /** This device's notification choices (what the server stores for this phone). */
@@ -285,4 +303,10 @@ export interface NotifyPrefs {
 export interface NotifyPrefsView {
   paired: boolean;
   prefs: NotifyPrefs;
+}
+
+/** What the New session page shows. `folders` is null when this device has no list from that computer. */
+export interface StartView {
+  paired: boolean;
+  computers: { device_id: string; name: string; folders: { id: string; label: string }[] | null }[];
 }

@@ -10,6 +10,24 @@ export interface OpenedPage {
   page: ConversationPage;
   /** Unix seconds the cloud received this page. */
   uploaded_at: number;
+  /** The number of the request the PC made this page for; absent from an older PC program. */
+  answers?: number;
+}
+
+/** What the server said when this device asked for a page. */
+export interface PageAsk {
+  requested_at: number;
+  request?: number;
+}
+
+/**
+ * True when a stored page was made for this request or a later one, so it is not something the
+ * cloud already held. A PC program that does not say which request it answered is judged by the
+ * times, both from the server's clock.
+ */
+export function answersAsk(page: Pick<OpenedPage, 'uploaded_at' | 'answers'>, ask: PageAsk): boolean {
+  if (page.answers !== undefined && ask.request !== undefined) return page.answers >= ask.request;
+  return page.uploaded_at >= ask.requested_at;
 }
 
 export interface MergedTurn {
@@ -44,7 +62,13 @@ export function mergePages(pages: readonly OpenedPage[]): MergedConversation {
   return { turns, lowest, total, hasEarlier: lowest !== null && lowest > 0 };
 }
 
-const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
+const HOME_RE = /(?:\b[A-Za-z]:|\/(?:mnt\/)?[A-Za-z](?=\/Users\/))?[\\/]+(?:Users|home)[\\/]+(?:[^\\/\n"'<>|:*?`]+(?=[\\/])|[^\\/\s"'<>|:*?`.,;)]+)/gi;
+
+/**
+ * The waiting question has the home folder written as "~" (the PC shortens it before upload) and a
+ * long one ends in an ellipsis; the conversation page has neither. Both are compared in one form.
+ */
+const squash = (s: string) => s.replace(HOME_RE, '~').replace(/\s+/g, ' ').trim().replace(/\u2026$/, '').trim();
 
 /**
  * True when `shown` (what a session page already shows as the agent's last message, which the PC

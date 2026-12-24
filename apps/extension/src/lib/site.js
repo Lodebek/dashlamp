@@ -2,10 +2,12 @@
  * The address of the person's own DashLamp site, and whether this build may ask for access to it.
  *
  * The sites this build can ever ask for are listed in ONE place: `optional_host_permissions` in
- * manifest.json. Nothing here repeats that list; it is read from the manifest when needed. The
+ * manifest.json (less the chat sites of sites/, which are never a DashLamp site). Nothing here repeats that list; it is read from the manifest when needed. The
  * extension asks the browser for exactly one origin from inside that list (the person's own site),
  * at the moment they connect it, never for the whole list.
  */
+
+import { chatPatterns } from '../sites/index.js';
 
 /**
  * @typedef {{ ok: true, origin: string } | { ok: false, message: string }} ParsedAddress
@@ -42,7 +44,8 @@ export function parseSiteAddress(input) {
  * @returns {string[]}
  */
 export function allowedPatterns(manifest = chrome.runtime.getManifest()) {
-  return [...(manifest.optional_host_permissions ?? [])];
+  const chat = new Set(chatPatterns());
+  return (manifest.optional_host_permissions ?? []).filter((p) => !chat.has(p));
 }
 
 /**

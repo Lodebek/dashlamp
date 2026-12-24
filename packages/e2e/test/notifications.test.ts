@@ -238,13 +238,17 @@ describe.skipIf(!ON)('notifications, both ends real', () => {
     await service?.close();
   });
 
-  it('0. the worker file is never kept by the browser, and never answers a request or uses a cache', async () => {
+  it('0. the worker file is never kept by the browser, uses no cache, and answers only the share request', async () => {
     const res = await fetch(`${WEB}/sw.js`);
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toMatch(/no-store/);
     const src = await res.text();
     expect(src).toMatch(/addEventListener\('push'/);
-    expect(src).not.toMatch(/respondWith/);
+    // It answers exactly one request: the POST that "Share into DashLamp" sends to /app/share.
+    // Every other request must fall through to the network untouched, or pages could go stale.
+    expect(src.match(/respondWith/g)?.length).toBe(1);
+    expect(src).toMatch(/request\.method !== 'POST'\) return;/);
+    expect(src).toMatch(/url\.pathname !== '\/app\/share'\) return;/);
     expect(src).not.toMatch(/\bcaches\b/);
   });
 
@@ -454,31 +458,54 @@ describe.skipIf(!ON)('notifications, both ends real', () => {
 
   it('8b. a changed worker takes over without closing the tab', async () => {
     await gotoSettings(s.page);
+    // The app asks the browser to check for a new worker by itself, once the page has come alive
+    // (components/app/AppKeeper.tsx). That check can be the one that finds the changed file, so the
+    // test listens before the file changes; and it lets any check already under way finish first,
+    // or its own request could be folded into one that read the old file.
+    await s.page.waitForLoadState('networkidle');
     const first = await s.page.evaluate(async () => {
-      const reg = await navigator.serviceWorker.getRegistration('/');
+      const reg = await navigator.serviceWorker.ready;
+      await reg.update();
       (window as unknown as { __kept: string }).__kept = 'same page';
-      return { has: !!reg, controlled: !!navigator.serviceWorker.controller };
+      return { controlled: !!navigator.serviceWorker.controller };
     });
-    expect(first.has).toBe(true);
-    // Change the worker file on disk (one comment longer; put back afterwards), then ask the browser to check.
+    expect(first.controlled).toBe(true);
     const file = path.resolve(import.meta.dirname, '../../../apps/web/public/sw.js');
     const original = fs.readFileSync(file, 'utf8');
-    try {
-      fs.writeFileSync(file, `${original}\n// changed ${Date.now()}\n`);
-      const outcome = await s.page.evaluate(async () => {
-        const reg = (await navigator.serviceWorker.getRegistration('/'))!;
-        const taken = new Promise<boolean>((resolve) => {
-          navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), { once: true });
+    /** Puts `body` on disk and reports whether the browser handed this same page to the new worker. */
+    const change = async (body: string): Promise<boolean> => {
+      await s.page.evaluate(() => {
+        (window as unknown as { __taken: Promise<boolean> }).__taken = new Promise<boolean>((resolve) => {
+          navigator.serviceWorker.addEventListener(
+            'controllerchange',
+            () => {
+              const worker = navigator.serviceWorker.controller!;
+              const done = () => worker.state === 'activated' && resolve(true);
+              worker.addEventListener('statechange', done);
+              done();
+            },
+            { once: true },
+          );
           setTimeout(() => resolve(false), 30_000);
         });
-        await reg.update();
-        return { tookOver: await taken, kept: (window as unknown as { __kept: string }).__kept };
       });
-      expect(outcome.tookOver, 'the changed worker became the controller').toBe(true);
+      fs.writeFileSync(file, body);
+      return s.page.evaluate(async () => {
+        await (await navigator.serviceWorker.ready).update();
+        return (window as unknown as { __taken: Promise<boolean> }).__taken;
+      });
+    };
+    let restored = false;
+    try {
+      expect(await change(`${original}\n// changed ${Date.now()}\n`), 'the changed worker became the controller').toBe(true);
       // Same document: nothing was reloaded or closed.
-      expect(outcome.kept).toBe('same page');
+      expect(await s.page.evaluate(() => (window as unknown as { __kept: string }).__kept)).toBe('same page');
+      // Back to the real file, and wait until it is the one running. Otherwise the next page load
+      // swaps workers in the middle of the next test, and pushes handed to the old one are lost.
+      restored = await change(original);
+      expect(restored, 'the real worker took over again').toBe(true);
     } finally {
-      fs.writeFileSync(file, original);
+      if (!restored) fs.writeFileSync(file, original);
     }
   });
 

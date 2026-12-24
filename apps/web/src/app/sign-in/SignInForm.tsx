@@ -1,12 +1,13 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Banner } from '@/components/ui/Banner';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Field';
 import { backend, HOSTED } from '@/lib/backend';
 import { BRAND } from '@/lib/brand';
+import { forgetLastQueue } from '@/lib/last-queue';
 
 /** Matches backend.auth.emailAndPassword.minPasswordLength in amplify.jsonc. */
 const MIN_PASSWORD = 12;
@@ -61,6 +62,8 @@ function explain(code: string | undefined, status: number | undefined, mode: Mod
 
 export function SignInForm() {
   const params = useSearchParams();
+  // Whoever signs in next must not be shown the list kept for the person before.
+  useEffect(() => forgetLastQueue(), []);
   const [mode, setMode] = useState<Mode>('sign-in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');

@@ -7,6 +7,7 @@ import type {
   PhoneDevicePublic,
   ReplyAck,
   SignedReply,
+  StartAck,
   StandingRule,
 } from '@dashlamp/core';
 import { sha256Hex, uuid } from '@dashlamp/core';
@@ -32,7 +33,37 @@ export class FakeCloud {
   conversationUploads: Record<string, unknown>[] = [];
   /** The raw text of each of those requests, as it crossed the wire. */
   conversationUploadRaw: string[] = [];
+  /** Files devices are waiting to open; listed in every sync answer until a test clears them. */
+  fileRequests: { session_id: string; file_id: string; requested_at: number }[] = [];
+  /** Bodies of POST /api/v1/pc/made-list and /api/v1/pc/file-chunk (unwrapped). */
+  /** Signed starts posted by devices, handed to the PC until it answers them. */
+  startRequests: unknown[] = [];
+  startAcks: StartAck[] = [];
+  /** Signed requests to end a session or show the code, and the PC's answers. */
+  askRequests: unknown[] = [];
+  askAcks: { request_id: string; result: string; reason?: string }[] = [];
+  private takeAskAcks(acks: { request_id: string; result: string; reason?: string }[] = []): void {
+    for (const a of acks) {
+      this.askAcks.push(a);
+      this.askRequests = this.askRequests.filter((r) => {
+        const x = r as { end?: { request_id: string }; show_code?: { request_id: string } };
+        return (x.end ?? x.show_code)?.request_id !== a.request_id;
+      });
+    }
+  }
+  /** Bodies of POST /api/v1/pc/starts. */
+  startCalls: unknown[] = [];
+  /** `sealed` of each POST /api/v1/pc/folders. */
+  folderUploads: unknown[] = [];
+  madeLists: Record<string, unknown>[] = [];
+  fileChunks: Record<string, unknown>[] = [];
   phones: PhoneDevicePublic[] = [];
+  /** `keys` of each POST /api/v1/pc/keys. */
+  keyUploads: unknown[] = [];
+  /** Sends of added files waiting for the PC, listed in every sync answer until it answers them. */
+  drops = new Map<string, { session_id: string; sealed: unknown; chunks: Map<string, unknown> }>();
+  /** The PC's answer to each send. */
+  dropAnswers: { request_id: string; body: Record<string, unknown> }[] = [];
   /** When false the sync response leaves out `phones` entirely. */
   sendPhones = true;
   rules: StandingRule[] = [];
@@ -157,6 +188,22 @@ export class FakeCloud {
 
     if (url.startsWith('/api/v1/pc/')) {
       if (!authed) return send(401, { ok: false, errorCode: 'unauthorized', message: 'bad token' });
+      if (req.method === 'POST' && url === '/api/v1/pc/starts') {
+        const acks = (body as { start_acks: StartAck[] }).start_acks;
+        this.startCalls.push(body);
+        this.takeAskAcks((body as { ask_acks?: never[] }).ask_acks);
+        this.startAcks.push(...acks);
+        const done = new Set(acks.map((a) => a.request_id));
+        this.startRequests = this.startRequests.filter((r) => !done.has((r as { start: { request_id: string } }).start.request_id));
+        return send(200, {
+          server_time: Math.floor(Date.now() / 1000) + this.serverTimeOffset,
+          start_requests: this.startRequests,
+          ask_requests: this.askRequests,
+          phones: this.phones,
+          looking_for_seconds: this.looking,
+          ...(this.counter ? { mark: this.mark, mark_key: this.markKey } : {}),
+        });
+      }
       if (req.method === 'GET' && url === '/api/v1/pc/replies') {
         this.replyPolls++;
         return send(200, { ok: true, server_time: this.serverTime(), replies: [...this.pending], ...counterFields() });
@@ -164,6 +211,38 @@ export class FakeCloud {
       if (req.method === 'POST' && url === '/api/v1/pc/conversation') {
         this.conversationUploads.push(body);
         this.conversationUploadRaw.push(raw);
+        return send(200, { ok: true });
+      }
+      if (req.method === 'POST' && url === '/api/v1/pc/folders') {
+        this.folderUploads.push(body.sealed);
+        return send(200, { ok: true });
+      }
+      if (req.method === 'POST' && url === '/api/v1/pc/made-list') {
+        this.madeLists.push(body);
+        return send(200, { ok: true });
+      }
+      if (req.method === 'POST' && url === '/api/v1/pc/keys') {
+        this.keyUploads.push(body.keys);
+        return send(200, { ok: true });
+      }
+      const drop = /^\/api\/v1\/pc\/drops\/([0-9a-f-]+)(\/done|\/chunks\/(\d+)\/(\d+))?$/.exec(url);
+      if (drop) {
+        const d = this.drops.get(drop[1]!);
+        if (req.method === 'POST' && drop[2] === '/done') {
+          this.dropAnswers.push({ request_id: drop[1]!, body });
+          this.drops.delete(drop[1]!);
+          return send(200, { ok: true });
+        }
+        if (!d) return send(404, { ok: false, errorCode: 'not_found', message: 'gone' });
+        if (!drop[2]) {
+          const chunks = [...d.chunks.keys()].map((k) => ({ file: Number(k.split('.')[0]), part: Number(k.split('.')[1]) }));
+          return send(200, { ok: true, pc_device_id: this.pcDeviceId, session_id: d.session_id, sealed: d.sealed, chunks });
+        }
+        const sealed = d.chunks.get(`${drop[3]}.${drop[4]}`);
+        return sealed ? send(200, { ok: true, sealed }) : send(404, { ok: false, errorCode: 'not_found', message: 'gone' });
+      }
+      if (req.method === 'POST' && url === '/api/v1/pc/file-chunk') {
+        this.fileChunks.push(body);
         return send(200, { ok: true });
       }
       if (req.method === 'POST' && url === '/api/v1/pc/sync') {
@@ -179,6 +258,11 @@ export class FakeCloud {
             (p) => (p as SignedReply | null)?.envelope?.reply_id !== a.reply_id,
           );
         }
+        this.takeAskAcks((sync as { ask_acks?: never[] }).ask_acks);
+        for (const a of sync.start_acks ?? []) {
+          this.startAcks.push(a);
+          this.startRequests = this.startRequests.filter((r) => (r as { start?: { request_id?: string } }).start?.request_id !== a.request_id);
+        }
         let out: Record<string, unknown> = {
           ok: true,
           server_time: this.serverTime(),
@@ -187,7 +271,11 @@ export class FakeCloud {
           events: this.events.filter((e) => e.event_seq > (sync.have_event_seq ?? 0)),
           rules: this.rules,
           ...(this.sendPhones ? { phones: this.phones } : {}),
+          ...(this.startRequests.length ? { start_requests: this.startRequests } : {}),
+          ...(this.askRequests.length ? { ask_requests: this.askRequests } : {}),
           ...(this.conversationRequests.length ? { conversation_requests: this.conversationRequests } : {}),
+          ...(this.fileRequests.length ? { file_requests: this.fileRequests } : {}),
+          ...(this.drops.size ? { drop_requests: [...this.drops].map(([request_id, d]) => ({ request_id, session_id: d.session_id })) } : {}),
           ...counterFields(),
         };
         if (this.mutateSync) out = this.mutateSync(out);
