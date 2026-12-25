@@ -279,7 +279,11 @@ export async function planNotices(
   return { pcId, jobs, clears, resultClears, badge };
 }
 
+/** What a push is for, for the log: something to read, a take-down, or Apple's quiet stand-in for one. */
+type PushKind = 'notify' | 'clear' | 'settled';
+
 interface Job {
+  kind: PushKind;
   target: PushTargetRow;
   message: PushMessage;
 }
@@ -319,6 +323,7 @@ export async function deliverNotices(svc: Services, ownerId: string, plan: Notic
     for (const j of plan.jobs) {
       const urgent = j.payload.level !== 2;
       jobs.push({
+        kind: 'notify',
         target: j.target,
         message: { payload: j.payload, topic: topicFor(plan.pcId, j.session_id), ttlSeconds: urgent ? PUSH_TTL_SECONDS : PUSH_TTL_LEVEL2_SECONDS, urgency: urgent ? 'high' : 'normal' },
       });
@@ -330,16 +335,17 @@ export async function deliverNotices(svc: Services, ownerId: string, plan: Notic
         // subscription whose push shows nothing, so there the old notification is replaced, under the
         // same tag, by a quiet one that says it is settled.
         const payload = apple ? settledPayload(sessionId, plan.badge) : clearPayload(sessionId, plan.badge);
-        jobs.push({ target, message: { payload, topic: topicFor(plan.pcId, sessionId), ttlSeconds: PUSH_TTL_SECONDS, urgency: 'normal' } });
+        jobs.push({ kind: apple ? 'settled' : 'clear', target, message: { payload, topic: topicFor(plan.pcId, sessionId), ttlSeconds: PUSH_TTL_SECONDS, urgency: 'normal' } });
       }
     }
     for (const r of resultClears) {
       const target = targets.find((t) => t.device_id === r.device_id);
       if (!target) continue;
-      const payload = isAppleEndpoint(target.endpoint)
+      const apple = isAppleEndpoint(target.endpoint);
+      const payload = apple
         ? settledPayload(r.session_id, plan.badge, r.read ? 'Read' : 'Moved on')
         : clearPayload(r.session_id, plan.badge);
-      jobs.push({ target, message: { payload, topic: topicFor(plan.pcId, r.session_id), ttlSeconds: PUSH_TTL_SECONDS, urgency: 'normal' } });
+      jobs.push({ kind: apple ? 'settled' : 'clear', target, message: { payload, topic: topicFor(plan.pcId, r.session_id), ttlSeconds: PUSH_TTL_SECONDS, urgency: 'normal' } });
     }
     if (jobs.length > MAX_PUSHES_PER_REQUEST) {
       svc.log.warn('push capped', { wanted: jobs.length, sent: MAX_PUSHES_PER_REQUEST });
@@ -352,9 +358,14 @@ export async function deliverNotices(svc: Services, ownerId: string, plan: Notic
 
     const gone = new Map<string, { id: string; endpoint: string }>();
     const failures: Array<{ host: string; reason: string }> = [];
+    const kinds: Record<PushKind, { attempted: number; ok: number }> = { notify: { attempted: 0, ok: 0 }, clear: { attempted: 0, ok: 0 }, settled: { attempted: 0, ok: 0 } };
     outcomes.forEach((o, i) => {
-      const t = jobs[i]!.target;
-      if (o.ok) return;
+      const { kind, target: t } = jobs[i]!;
+      kinds[kind].attempted++;
+      if (o.ok) {
+        kinds[kind].ok++;
+        return;
+      }
       if (o.gone) gone.set(t.id, { id: t.id, endpoint: t.endpoint });
       failures.push({ host: hostOf(t.endpoint), reason: o.reason });
     });
@@ -365,6 +376,7 @@ export async function deliverNotices(svc: Services, ownerId: string, plan: Notic
       failed: failures.length,
       removed,
       ...(failures.length ? { failures: failures.slice(0, 5) } : {}),
+      kinds,
     });
   } catch (err) {
     svc.log.warn('push failed', { error: err instanceof Error ? err.name : typeof err, detail: err instanceof Error ? err.message.slice(0, 200) : '' });

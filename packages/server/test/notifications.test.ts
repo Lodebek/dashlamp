@@ -415,7 +415,8 @@ describe('Apple endpoints', () => {
         return { ok: true, status: 201 };
       },
     };
-    const svc = { db: h.db, log: { info() {}, warn() {}, error() {} }, push: { sender, devOrigin: null, timeoutMs: 3000 } } as unknown as Services;
+    const logged: Array<[string, Record<string, unknown> | undefined]> = [];
+    const svc = { db: h.db, log: { info: (m: string, f?: Record<string, unknown>) => logged.push([m, f]), warn() {}, error() {} }, push: { sender, devOrigin: null, timeoutMs: 3000 } } as unknown as Services;
     const targets = await listPushTargets(user, h.db);
     await deliverNotices(svc, user, {
       pcId: pc.pcId,
@@ -427,6 +428,20 @@ describe('Apple endpoints', () => {
     expect(sent.filter((x) => x.endpoint === apple.endpoint).map((x) => x.type)).toEqual(['wait', 'result']);
     expect(sent.find((x) => x.endpoint === apple.endpoint && x.type === 'result')).toMatchObject({ title: 'Answered', level: 2 });
     expect(sent.filter((x) => x.endpoint === fcm.endpoint).map((x) => x.type).sort()).toEqual(['clear', 'wait']);
+    // The server says what it sent, in numbers only.
+    expect(logged).toEqual([['push', { sent: 4, failed: 0, removed: 0, kinds: { notify: { attempted: 2, ok: 2 }, clear: { attempted: 1, ok: 1 }, settled: { attempted: 1, ok: 1 } } }]]);
+
+    // Attempted and succeeded are counted apart, and result take-downs count the same way.
+    logged.length = 0;
+    sender.send = async (): Promise<PushOutcome> => ({ ok: false, gone: false, status: 500, reason: 'status_500' });
+    await deliverNotices(svc, user, {
+      pcId: pc.pcId,
+      jobs: [],
+      clears: [],
+      resultClears: [iphone, android].map((p) => ({ device_id: p.deviceId, session_id: '33333333-3333-4333-8333-333333333333', read: true })),
+      badge: 0,
+    });
+    expect(logged[0]![1]).toMatchObject({ sent: 0, failed: 2, kinds: { notify: { attempted: 0, ok: 0 }, clear: { attempted: 1, ok: 0 }, settled: { attempted: 1, ok: 0 } } });
   });
 });
 

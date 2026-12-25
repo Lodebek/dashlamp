@@ -12,6 +12,7 @@ import { SettingRow } from '@/components/ui/SettingRow';
 import { usePreviewPref } from '@/lib/preview-pref';
 import { InstallCard } from './InstallCard';
 import { LockSettings } from './LockSettings';
+import { PushRecordCard } from './PushRecordCard';
 import { SlowLoadsCard } from './SlowLoadsCard';
 
 export interface SettingsScreenProps {
@@ -71,6 +72,8 @@ export function SettingsScreen({ notifications, notifySettings }: SettingsScreen
         </section>
 
         <SlowLoadsCard />
+
+        <PushRecordCard />
       </PageBody>
 
       <CloudDataSheet open={cloudOpen} onClose={() => setCloudOpen(false)} />

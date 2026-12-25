@@ -520,6 +520,9 @@ describe.skipIf(!ON)('notifications, both ends real', () => {
     const deliver = (payload: unknown) => cdp.send('ServiceWorker.deliverPushMessage', { origin: WEB, registrationId, data: JSON.stringify(payload) });
 
     await gotoSettings(s.page);
+    // Opening the app tidies notifications on its first read of the list; let that happen before
+    // old messages are replayed, one of them for a session answered since.
+    await sleep(3000);
     // The exact messages the server sent in tests 2, 3 and 4, as the stand-in decrypted them.
     await deliver(seen.wait3);
     await deliver(seen.wait3);
@@ -554,6 +557,35 @@ describe.skipIf(!ON)('notifications, both ends real', () => {
     expect(dispatched).toBe('dispatched');
     await s.page.waitForURL(`**/app/session/${seen.session3}`, { timeout: 30_000 });
     await until(async () => (await shown(s.page, tag3)).length === 0, 'the tapped notification to close', 15_000);
+    await cdp.detach();
+  });
+
+  it('8c. Settings lists what the real worker received, and opening the app takes down a stale notification', async () => {
+    const cdp: CDPSession = await s.context.newCDPSession(s.page);
+    const regs = new Map<string, string>();
+    cdp.on('ServiceWorker.workerRegistrationUpdated', (e: { registrations: Array<{ registrationId: string; scopeURL: string; isDeleted: boolean }> }) => {
+      for (const r of e.registrations) if (!r.isDeleted) regs.set(r.scopeURL, r.registrationId);
+    });
+    await cdp.send('ServiceWorker.enable');
+    const registrationId = await until(() => regs.get(`${WEB}/`), 'the worker registration', 15_000);
+    await gotoSettings(s.page);
+    const card = s.page.locator('section[aria-labelledby="push-record-h"]');
+    await card.getByText('Take-down · closed 1').first().waitFor({ timeout: 15_000 });
+
+    // A notification for a session the list does not have: what a take-down that never arrived leaves.
+    const gone = randomUUID();
+    const tag = `session-${gone}`;
+    await cdp.send('ServiceWorker.deliverPushMessage', { origin: WEB, registrationId, data: JSON.stringify({ ...seen.wait3, session_id: gone, tag, url: `/app/session/${gone}` }) });
+    await until(async () => (await shown(s.page, tag)).length === 1, 'the stale notification', 15_000);
+    const untagged = (await shown(s.page)).filter((n) => n.tag === '').length;
+    await s.page.goto(`${WEB}/app`);
+    await until(async () => (await shown(s.page, tag)).length === 0, 'opening the app to close it', 30_000);
+    expect((await shown(s.page)).filter((n) => n.tag === '')).toHaveLength(untagged);
+    await gotoSettings(s.page);
+    await card.getByText(/Tidied on open · closed \d/).first().waitFor({ timeout: 15_000 });
+    fs.mkdirSync(SHOTS, { recursive: true });
+    await card.screenshot({ path: path.join(SHOTS, 'notification-record-card.png') });
+    note(`card: ${(await card.innerText()).replace(/\s+/g, ' ')}`);
     await cdp.detach();
   });
 

@@ -8,6 +8,7 @@ import { canAnswerHere } from '@/lib/answerable';
 import { clearBadge, setBadge } from '@/lib/badge';
 import { readLastQueue, saveLastQueue, type LastQueue } from '@/lib/last-queue';
 import { applyMarks, MARK_TTL_MS, pruneMarks, readAllMarks, type PendingMarks } from '@/lib/optimistic-marks';
+import { tidyNotifications } from '@/lib/push-record';
 import { attentionOf, attentionTotal, groupQueue, type Attention } from '@/lib/queue-groups';
 import { STATUS } from '@/lib/status';
 import { nowSeconds } from '@/lib/time';
@@ -87,6 +88,23 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     setUpdatedAt(at);
     saveLastQueue(res.data, at);
   }, [res.data]);
+
+  // Opening the app takes down notifications for sessions that no longer want anything: once per
+  // opening, on the first answer read while it is on screen. Not on later polls, which would get in
+  // ahead of the take-down pushes. Never the kept copy, and a failed read brings no new data.
+  const tidyDue = useRef(true);
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') tidyDue.current = true;
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    return () => document.removeEventListener('visibilitychange', onHidden);
+  }, []);
+  useEffect(() => {
+    if (!tidyDue.current || !res.data || res.error || signedOut || document.visibilityState !== 'visible') return;
+    tidyDue.current = false;
+    void tidyNotifications(res.data);
+  }, [res.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A PC was asked to check in. If it answers, the counter moves and the queue is read again. If
   // it does not, nothing moves: read once more when the server said to, and it will say "not reachable".

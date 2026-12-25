@@ -13,6 +13,8 @@
  * only the share request and leaves every other request alone; Chrome wants one before it offers to
  * install the app. The one network call this file makes is "Mark read" on a result notification (markRead), a request the
  * signed-in person asked for with a tap.
+ * After each push it keeps a short record on the device (see keepRecord), which Settings shows.
+ *
  * This file is served with Cache-Control: no-store and registered with updateViaCache 'none'.
  *
  * Every push that is not a "clear" shows a notification, whatever it contains: Safari revokes a
@@ -28,6 +30,12 @@ const SESSION_URL = /^\/app\/session\/[0-9a-fA-F-]{36}$/;
 const PAGE_VERSION = 2;
 const SESSION_ID = /^[0-9a-fA-F-]{36}$/;
 const SESSION_TAG = /^session-[0-9a-fA-F-]{36}$/;
+/** The record of pushes received (src/lib/push-record.ts reads it; a test keeps these equal). */
+const RECORD_DB = 'dashlamp-notification-record';
+const RECORD_STORE = 'entries';
+const RECORD_KEEP = 30;
+/** The longest the record may hold a push event open. */
+const RECORD_WAIT_MS = 2000;
 
 self.addEventListener('install', () => {
   // A new version takes over at once; it holds no state that could be lost.
@@ -90,15 +98,62 @@ async function applyBadge(data) {
   }
 }
 
+function kindOf(data) {
+  const type = data && data.type;
+  if (type === 'wait') return 'needs';
+  return type === 'result' || type === 'clear' || type === 'test' ? type : 'other';
+}
+
+/**
+ * Appends one line to the on-device record and drops all but the newest ones: when, what kind, and
+ * what was done. No titles, words, ids or tags, and nothing is sent anywhere. It runs after the
+ * notification has been dealt with, always resolves, and never waits long.
+ */
+function keepRecord(entry) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof setTimeout === 'function') setTimeout(resolve, RECORD_WAIT_MS);
+      const open = self.indexedDB.open(RECORD_DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore(RECORD_STORE, { autoIncrement: true });
+      open.onerror = () => resolve();
+      open.onsuccess = () => {
+        try {
+          const db = open.result;
+          const done = () => {
+            db.close();
+            resolve();
+          };
+          const tx = db.transaction(RECORD_STORE, 'readwrite');
+          tx.oncomplete = done;
+          tx.onabort = done;
+          const store = tx.objectStore(RECORD_STORE);
+          store.add(entry);
+          const keys = store.getAllKeys();
+          keys.onsuccess = () => {
+            for (const key of keys.result.slice(0, -RECORD_KEEP)) store.delete(key);
+          };
+        } catch {
+          resolve();
+        }
+      };
+    } catch {
+      resolve(); // no storage: nothing is kept
+    }
+  });
+}
+
+/** Shows or closes what the push says. Returns what was done, for the record. */
 async function onPush(data) {
   await applyBadge(data);
   if (data && data.type === 'clear') {
     const tag = safeTag(data.tag);
+    let closed = 0;
     if (tag) {
       const shown = await self.registration.getNotifications({ tag });
       for (const n of shown) n.close();
+      closed = shown.length;
     }
-    return;
+    return { shown: false, closed };
   }
   const tag = safeTag(data && data.tag);
   // Level 1 (the person is wanted: Needs you, Failed, a watched session, the test) is as loud as a
@@ -111,7 +166,8 @@ async function onPush(data) {
     // A single-colour image: Android paints it in the status bar, where a full-colour icon is a white blob.
     badge: '/icons/badge-96.png',
     timestamp: Date.now(),
-    data: { url: safeUrl(data && data.url) },
+    // `at`: when it was shown, for the app's tidying on open (not every browser reports `timestamp`).
+    data: { url: safeUrl(data && data.url), at: Date.now() },
   };
   if (quiet) {
     options.silent = true; // no sound and no vibration (a vibrate pattern here would be an error)
@@ -133,6 +189,7 @@ async function onPush(data) {
     options.renotify = !quiet;
   }
   await self.registration.showNotification(text(data && data.title, 80) || FALLBACK_TITLE, options);
+  return { shown: true, level: quiet ? 2 : 1 };
 }
 
 self.addEventListener('push', (event) => {
@@ -142,8 +199,14 @@ self.addEventListener('push', (event) => {
   } catch {
     data = null; // not JSON: still show something (see the note at the top)
   }
+  const at = Date.now();
   event.waitUntil(
-    onPush(data).catch(() => self.registration.showNotification(FALLBACK_TITLE, { body: FALLBACK_BODY, data: { url: '/app' } })),
+    onPush(data)
+      .catch(async () => {
+        await self.registration.showNotification(FALLBACK_TITLE, { body: FALLBACK_BODY, data: { url: '/app' } });
+        return { shown: true, level: 1 };
+      })
+      .then((done) => keepRecord({ at, type: kindOf(data), ...done })),
   );
 });
 

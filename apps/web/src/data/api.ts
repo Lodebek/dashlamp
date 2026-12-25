@@ -135,6 +135,8 @@ const QUEUE_REUSE_MS = 1000;
 /** The shared request, and the change count (src/lib/change-signal.ts) it was started under. */
 let queueInFlight: { p: Promise<QueueResponse>; seq: number } | null = null;
 let queueLast: { at: number; seq: number; data: QueueResponse } | null = null;
+/** When each answer was asked for: a read may be handed an answer to an earlier request. */
+const requestedAt = new WeakMap<QueueResponse, number>();
 /** Counts requests as they start, so an older one answering late never counts as the latest. */
 let queueAsked = 0;
 
@@ -147,12 +149,14 @@ function fetchQueue(): Promise<QueueResponse> {
   if (queueInFlight && queueInFlight.seq === seq) return queueInFlight.p;
   if (queueLast && queueLast.seq === seq && Date.now() - queueLast.at < QUEUE_REUSE_MS) return Promise.resolve(queueLast.data);
   const asked = ++queueAsked;
+  const started = Date.now();
   const p: Promise<QueueResponse> = apiFetch<QueueResponse>('GET', '/me/queue')
     .then((data) => {
       // An older request answering after a newer one (or after the person changed something)
       // must not become "the latest".
       if (asked === queueAsked) queueLast = { at: Date.now(), seq, data };
       noteMark(data.mark, data.mark_key);
+      requestedAt.set(data, started);
       return data;
     })
     .finally(() => {
@@ -417,6 +421,7 @@ function toQueueView(q: QueueResponse, proposed: number): QueueView {
   return {
     server_time: now,
     backend: 'ok',
+    requested_ms: requestedAt.get(q),
     pcs: q.pcs.map((p) => toPcView(p, now)),
     items,
     proposed_decisions: proposed,

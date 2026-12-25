@@ -125,6 +125,8 @@ export interface QueueView {
    * so it is always 'ok' for now.
    */
   backend: 'ok' | 'waking';
+  /** When the request that brought this list was made (this device's clock, in ms). */
+  requested_ms?: number;
   /** Seconds the wake-up is expected to take, when waking. */
   waking_eta_s?: number;
   pcs: PcView[];

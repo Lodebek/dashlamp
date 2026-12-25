@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { fakeIndexedDB } from './fake-indexeddb';
 
 const SOURCE = readFileSync(fileURLToPath(new URL('../public/sw.js', import.meta.url)), 'utf8');
 const ORIGIN = 'https://app.example';
@@ -29,7 +30,7 @@ interface FakeWindow {
   controlled: boolean;
 }
 
-function worker(windows: FakeWindow[] = [], navigator: unknown = undefined, fetchImpl: (url: string, init: any) => Promise<{ ok: boolean }> = async () => ({ ok: true })) {
+function worker(windows: FakeWindow[] = [], navigator: unknown = undefined, fetchImpl: (url: string, init: any) => Promise<{ ok: boolean }> = async () => ({ ok: true }), indexedDB: unknown = fakeIndexedDB()) {
   const calls = { skipWaiting: 0, claim: 0, fetches: [] as { url: string; init: any }[] };
   const listeners = new Map<string, (e: any) => void>();
   const shown: Shown[] = [];
@@ -52,6 +53,7 @@ function worker(windows: FakeWindow[] = [], navigator: unknown = undefined, fetc
   const self: any = {
     location: new URL(`${ORIGIN}/sw.js`),
     navigator,
+    indexedDB,
     addEventListener: (type: string, fn: (e: any) => void) => listeners.set(type, fn),
     skipWaiting: () => {
       calls.skipWaiting++;
@@ -95,7 +97,8 @@ function worker(windows: FakeWindow[] = [], navigator: unknown = undefined, fetc
               json: () => (typeof data === 'string' ? JSON.parse(data) : data),
             },
     });
-  return { listeners, shown, opened, calls, fire, push, visible: () => shown.filter((s) => !s.closed) };
+  const record = () => (indexedDB as ReturnType<typeof fakeIndexedDB>).rows('dashlamp-notification-record', 'entries');
+  return { listeners, shown, opened, calls, fire, push, record, visible: () => shown.filter((s) => !s.closed) };
 }
 
 const wait = { v: 1, type: 'wait', session_id: SID, title: 'DashLamp', body: 'Fix the login page is asking a question', url: `/app/session/${SID}`, tag: `session-${SID}` };
@@ -296,6 +299,68 @@ describe('the notifications worker', () => {
     const bare = worker();
     await bare.push({ v: 1, type: 'result' });
     expect(bare.visible()[0]!.options.body).toBe('A session has a result for you.');
+  });
+});
+
+describe('the record of pushes received', () => {
+  const clear = { v: 1, type: 'clear', session_id: SID, tag: `session-${SID}` };
+
+  it('one line per push: the kind and what was done, and nothing that says which session', async () => {
+    const w = worker();
+    await w.push(wait);
+    await w.push(clear);
+    await w.push(clear);
+    await w.push({ ...wait, type: 'result', level: 2 });
+    await w.push({ v: 1, type: 'test', title: 'DashLamp', body: 'Test notification.', tag: '' });
+    await w.push('not json');
+    expect(w.record().map(({ at, ...e }) => e)).toEqual([
+      { type: 'needs', level: 1, shown: true },
+      { type: 'clear', shown: false, closed: 1 },
+      { type: 'clear', shown: false, closed: 0 },
+      { type: 'result', level: 2, shown: true },
+      { type: 'test', level: 1, shown: true },
+      { type: 'other', level: 1, shown: true },
+    ]);
+    expect(w.record().every((e) => typeof e.at === 'number')).toBe(true);
+    expect(JSON.stringify(w.record())).not.toMatch(/0f8fad5b|DashLamp|login/);
+  });
+
+  it('keeps the newest thirty', async () => {
+    const w = worker();
+    for (let i = 0; i < 33; i++) await w.push(i === 0 ? clear : wait);
+    expect(w.record()).toHaveLength(30);
+    expect(w.record().every((e) => e.type === 'needs')).toBe(true);
+  });
+
+  it('storage that is missing, throws or fails never costs the notification', async () => {
+    const failing = {
+      open: () => {
+        const req: any = {};
+        queueMicrotask(() => req.onerror());
+        return req;
+      },
+    };
+    for (const broken of [null, { open: () => { throw new Error('no'); } }, failing]) {
+      const w = worker([], undefined, undefined, broken);
+      await w.push(wait);
+      expect(w.visible()).toHaveLength(1);
+      await w.push(clear);
+      expect(w.visible()).toHaveLength(0);
+    }
+  });
+
+  it('writes only after the notification is up, so storage that never answers cannot delay it', async () => {
+    let upAtOpen = -1;
+    const w: ReturnType<typeof worker> = worker([], undefined, undefined, {
+      open: () => {
+        upAtOpen = w.visible().length;
+        return {};
+      },
+    });
+    void w.push(wait);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.visible()).toHaveLength(1);
+    expect(upAtOpen).toBe(1);
   });
 });
 
