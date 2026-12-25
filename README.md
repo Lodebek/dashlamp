@@ -154,3 +154,11 @@ The end-to-end run needs a finished build, Google Chrome, ports 3210 and 3211 fr
 ## License
 
 See [LICENSE](LICENSE).
+
+## About
+
+Built by [John Van Straalen](https://www.linkedin.com/in/john-van-straalen-6b16b65/) at
+[Lodebek Computer Services LLC](https://lodebek.com). Twenty-five years shipping software: two decades in QA,
+product management since 2020, and AI delivery for paying clients since 2024.
+
+Want a tool like this built for your team? Get in touch at [lodebek.com](https://lodebek.com) or browse more shipped work at [lodebek.com/work](https://lodebek.com/work/).
