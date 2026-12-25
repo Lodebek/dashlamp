@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hookScriptPath as repoClaudeHook } from '@dashlamp/adapter-claude-code/install';
-import { hookScriptPath as repoAntigravityHook } from '@dashlamp/adapter-antigravity/install';
+import { hookScriptPath as repoAntigravityHook, sidecarScriptPath as repoAntigravitySidecar } from '@dashlamp/adapter-antigravity/install';
 
 /** Replaced with `true` by the bundler when the npm package is built. */
 declare const __DASHLAMP_PACKAGED__: boolean | undefined;
@@ -29,6 +29,7 @@ export interface ProgramFiles {
   cli: string;
   claudeHook: string;
   antigravityHook: string;
+  antigravitySidecar: string;
   /** Where the listener sources are, or null in the repository layout (they sit beside the Claude hook). */
   listenerDir: string | null;
 }
@@ -38,6 +39,7 @@ export const PACKAGE_FILES = [
   'cli.mjs',
   'hooks/claude-code.mjs',
   'hooks/antigravity.mjs',
+  'hooks/antigravity-sidecar.mjs',
   'hooks/listener/Listener.cs',
   'hooks/listener/listener.sh',
   'hooks/listener/listener.mjs',
@@ -51,6 +53,7 @@ function packagedAt(dir: string): ProgramFiles {
     cli: path.join(dir, 'cli.mjs'),
     claudeHook: path.join(dir, 'hooks', 'claude-code.mjs'),
     antigravityHook: path.join(dir, 'hooks', 'antigravity.mjs'),
+    antigravitySidecar: path.join(dir, 'hooks', 'antigravity-sidecar.mjs'),
     listenerDir: path.join(dir, 'hooks', 'listener'),
   };
 }
@@ -58,7 +61,7 @@ function packagedAt(dir: string): ProgramFiles {
 /** The files this process was started from. */
 export function runningFiles(): ProgramFiles {
   if (PACKAGED) return packagedAt(path.dirname(fileURLToPath(import.meta.url)));
-  return { dir: null, cli: fileURLToPath(new URL('./cli.js', import.meta.url)), claudeHook: repoClaudeHook(), antigravityHook: repoAntigravityHook(), listenerDir: null };
+  return { dir: null, cli: fileURLToPath(new URL('./cli.js', import.meta.url)), claudeHook: repoClaudeHook(), antigravityHook: repoAntigravityHook(), antigravitySidecar: repoAntigravitySidecar(), listenerDir: null };
 }
 
 let settled: ProgramFiles | null = null;

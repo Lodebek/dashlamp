@@ -298,6 +298,10 @@ export interface SessionRecord {
   made_more?: number;
   /** The list changed and has not reached the cloud yet. */
   made_unsent?: boolean;
+  /** Antigravity: the conversation belongs to the desktop app, the one that runs sidecars. */
+  app_conversation?: boolean;
+  /** Antigravity: counts stops and sidecar deliveries, so each has its own id for a device to sign. */
+  stop_seq?: number;
   /** A standing listener has registered for this session (no-reply.ts). */
   listened?: boolean;
   /** How the last stop was reported, and whether the tool said it was still busy. */

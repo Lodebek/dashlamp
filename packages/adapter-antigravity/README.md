@@ -5,6 +5,7 @@ The hook script Google Antigravity runs, and the installer for its `hooks.json`.
 What a phone can do here: answer an agent that stopped. The reply makes it carry on.
 
 - `hook.mjs`: `node hook.mjs <SessionStart|Stop> [--max-wait <seconds>]`. On a verified reply it prints `{"decision":"continue","reason":"<reply>"}`; otherwise nothing, exit 0. Node built-ins only; fails open like the Claude Code hook.
+- `sidecar.mjs`: the app-only reply road, below.
 - `install.mjs`: adds one named entry, `"dashlamp"`, to a hooks file (default `~/.gemini/config/hooks.json`), with SessionStart (10 s) and Stop (3600 s). Backup first, malformed files refused, uninstall removes only that entry (and its wrapper files, below). Normally used through `dashlamp install-hooks --antigravity [--hooks-file <path>]`.
 
 ## How the command is written on Windows
@@ -37,6 +38,12 @@ The companion decides, from the Stop payload (`packages/companion/src/normalize.
 - `terminationReason: "USER_CANCELED"`: you stopped it at the desk; not offered, and counts as being back at the desk.
 - `continuationActive: true` (this turn was already continued by a Stop hook): offered like any other stop, so a conversation can go on from the phone. The docs warn Stop hooks to check this field to avoid endless loops; DashLamp cannot loop by itself, because it answers `continue` only with a new reply signed on the phone for that very stop, each reply is accepted once, and a stop nobody answers ends with no output when the wait runs out (`packages/companion/test/antigravity.test.ts`).
 - Otherwise the usual rules: held for the phone when you are away (or with `block-always`), recorded read-only at the desk.
+
+## The sidecar: answering without holding the stop (Antigravity app only)
+
+`sidecar.mjs` is a background process the app starts (antigravity.google/docs/sidecars). The PC program writes a verified reply to `<state folder>/antigravity-sidecar/inbox/<conversation>/`, and the sidecar runs `agentapi send-message`. While its heartbeat is live, an app conversation's stop is not held and it can be messaged when idle. With no live sidecar, a failed send, or an IDE or CLI conversation, the Stop hook works as described above. `install-hooks --antigravity` writes `sidecars/dashlamp/sidecar.json` beside the hooks file and enables it in `config.json`.
+
+Not yet run inside Antigravity: that the app starts it on Windows, that it may message conversations it did not create, how the message shows in the window, and that the `.bat` it ships for `agentapi` has the shape community reports give (a quoted `.exe`, fixed words, `%*`; the sidecar runs that `.exe` itself, never through `cmd`).
 
 ## What names a session and fills its conversation
 

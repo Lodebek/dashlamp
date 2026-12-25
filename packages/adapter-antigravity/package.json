@@ -11,18 +11,24 @@
       "default": "./install.mjs"
     },
     "./hook.mjs": "./hook.mjs",
+    "./sidecar.mjs": {
+      "types": "./sidecar.d.mts",
+      "default": "./sidecar.mjs"
+    },
     "./package.json": "./package.json"
   },
   "files": [
     "hook.mjs",
     "install.mjs",
     "install.d.mts",
+    "sidecar.mjs",
+    "sidecar.d.mts",
     "README.md"
   ],
   "scripts": {
     "test": "vitest run",
-    "typecheck": "node --check hook.mjs && node --check install.mjs",
-    "build": "node --check hook.mjs && node --check install.mjs"
+    "typecheck": "node --check hook.mjs && node --check install.mjs && node --check sidecar.mjs",
+    "build": "node --check hook.mjs && node --check install.mjs && node --check sidecar.mjs"
   },
   "devDependencies": {
     "vitest": "^5.1.2"

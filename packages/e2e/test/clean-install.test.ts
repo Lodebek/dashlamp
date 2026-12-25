@@ -295,8 +295,8 @@ describe.skipIf(!ON)('clean install: the packed program on an empty home folder'
     const r = installed('doctor', '--json');
     expect(r.code, r.out).toBe(0);
     const checks = JSON.parse(r.out.trim()) as { name: string; ok: boolean; detail: string; optional?: boolean }[];
-    // Antigravity's hooks are an extra that setup does not add.
-    expect(checks.filter((c) => !c.ok).map((c) => c.name), r.out).toEqual(['Antigravity hooks installed']);
+    // Antigravity's hooks and its reply sidecar are extras that setup does not add.
+    expect(checks.filter((c) => !c.ok).map((c) => c.name), r.out).toEqual(['Antigravity hooks installed', 'Antigravity reply sidecar']);
     expect(checks.map((c) => c.name)).toContain('Other tools that start Claude by themselves still finish normally');
 
     const runs = fs

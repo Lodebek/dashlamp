@@ -1,6 +1,7 @@
 import { hooksStatus as claudeHooksStatus } from '@dashlamp/adapter-claude-code/install';
 import { readListenerInfo } from '@dashlamp/adapter-claude-code/listener-setup';
-import { hooksStatus as antigravityHooksStatus } from '@dashlamp/adapter-antigravity/install';
+import { hooksStatus as antigravityHooksStatus, sidecarStatus } from '@dashlamp/adapter-antigravity/install';
+import { SidecarFiles } from './antigravity-sidecar.js';
 import { sendCommand } from './client.js';
 import { CloudClient, type FetchLike } from './cloud.js';
 import { loadConfig } from './config.js';
@@ -154,6 +155,26 @@ export async function doctor(opts: DoctorOptions): Promise<Check[]> {
     });
   } catch (e) {
     checks.push({ name: 'Antigravity hooks installed', ok: false, optional: true, detail: (e as Error).message });
+  }
+
+  const sidecar = 'Antigravity reply sidecar';
+  try {
+    const s = sidecarStatus(opts.hooksFile ? { hooksFile: opts.hooksFile } : {});
+    const beat = new SidecarFiles(opts.home).beat();
+    const detail = !s.installed
+      ? 'Not installed (optional). Run: dashlamp install-hooks --antigravity'
+      : !s.enabled
+        ? 'Installed, but turned off. Turn on "DashLamp replies" on the Automations page in Antigravity.'
+        : !beat
+          ? 'Installed and enabled, but not running. Restart the Antigravity app.'
+          : !beat.ready
+            ? 'Installed, enabled and running, but it cannot find agentapi, so replies go through the Stop hook as before.'
+            : beat.failing
+              ? 'Installed, enabled and running, but the last send failed, so replies go through the Stop hook for now.'
+              : null;
+    checks.push({ name: sidecar, ok: detail === null, optional: true, detail: detail ?? 'Installed, enabled and running.' });
+  } catch (e) {
+    checks.push({ name: sidecar, ok: false, optional: true, detail: (e as Error).message });
   }
 
   return checks;

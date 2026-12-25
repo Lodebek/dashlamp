@@ -67,6 +67,7 @@ import type { EndResult, Notifier, SessionLauncher } from './launcher.js';
 import { loadFolders } from './folders.js';
 import { folderPublication, pcName, Starts } from './starts.js';
 import { ListenerFiles, slotWaitId, type Registration } from './listeners.js';
+import { CONVERSATION_ID_RE, SidecarFiles, isAppTranscript, sidecarSlot } from './antigravity-sidecar.js';
 import { hookedNoReply, LISTENER_START_SECONDS, seenNoReply } from './no-reply.js';
 import { NO_PRESENCE, type PresenceProbe } from './presence.js';
 import {
@@ -235,6 +236,8 @@ const MAX_HOOK_TURNS = 100;
 const HELD_REPLY_SECONDS = 12 * 3600;
 /** How long a written delivery may wait to be picked up before it is taken back and the phone told. */
 const DELIVERY_SECONDS = 30;
+/** A message the Antigravity sidecar is sending cannot be taken back; after this much longer it is given up on. */
+const SENDING_GRACE_SECONDS = 90;
 
 export interface SyncOutcome {
   ok: boolean;
@@ -298,6 +301,7 @@ export class Daemon {
   private listenerGrace: NodeJS.Timeout | null = null;
   private readonly waits = new Map<string, Wait>();
   private readonly files: ListenerFiles;
+  private readonly sidecar: SidecarFiles;
   /** The listener slots last seen live, to notice a change. */
   private armed = '';
   private readonly held = new Map<string, HeldReply>();
@@ -364,6 +368,7 @@ export class Daemon {
     this.confirmPhone = opts.confirmPhone ?? null;
     if (this.trust.corrupt) this.log.error('trusted_phones_corrupt_trusting_nobody');
     this.files = new ListenerFiles(this.home, () => this.clock());
+    this.sidecar = new SidecarFiles(this.home, () => this.clock());
     this.replay = new ReplayCache(this.home);
     if (this.replay.corrupt) this.log.error('replay_cache_corrupt');
     this.drops = new Drops({
@@ -1193,6 +1198,7 @@ export class Daemon {
   private onSessionStart(req: HookRequest, facts: HookFacts): HookResult {
     const s = this.session(req, facts);
     s.turn_since ??= this.clock();
+    this.noteSurface(s, req);
     if (facts.source === 'clear' || facts.source === 'compact') {
       // The agent's context was reset, so it no longer knows what it was told.
       s.last_event_seq = 0;
@@ -1259,6 +1265,8 @@ export class Daemon {
 
   private onStop(req: HookRequest, facts: HookFacts, conn: Conn): Promise<HookResult> | HookResult {
     const s = this.session(req, facts);
+    this.noteSurface(s, req);
+    if (s.adapter === 'antigravity') s.stop_seq = (s.stop_seq ?? 0) + 1;
     if (facts.latestPrompt) this.keepTurn(s, typedPart(facts.latestPrompt), facts.continued === true);
     if (facts.deskSignal) {
       // The user stopped the agent at the desk.
@@ -1286,8 +1294,10 @@ export class Daemon {
     // notWaiting: the tool says the agent is not waiting for the person (Antigravity: background
     // work still running, or its own cap on hook continuations reached). Shown, never answerable.
     // mode 'listen': a standing listener (a separate program) does the waiting, so this hook only reports the stop.
+    // With a live Antigravity sidecar the reply has its own road, so the stop is not held at all.
     const hold =
       req.mode !== 'listen' &&
+      !this.sidecarRegistration(s) &&
       !facts.deskSignal &&
       !facts.notWaiting &&
       this.canBeAnswered() &&
@@ -1601,8 +1611,26 @@ export class Daemon {
     return s.adapter === 'claude-code' ? s.key.slice(s.adapter.length + 1) : null;
   }
 
-  /** The live registration of a session's listener, read now. */
+  private noteSurface(s: SessionRecord, req: HookRequest): void {
+    if (s.adapter === 'antigravity') s.app_conversation = isAppTranscript(req.payload.transcriptPath);
+  }
+
+  /**
+   * An Antigravity app conversation while the DashLamp sidecar is running and able to send: it is
+   * reached like a session with a standing listener. One whose last send failed is not.
+   */
+  private sidecarRegistration(s: SessionRecord): Registration | null {
+    if (s.adapter !== 'antigravity' || !s.app_conversation) return null;
+    const conversation = s.key.slice(s.adapter.length + 1);
+    if (!CONVERSATION_ID_RE.test(conversation)) return null;
+    const beat = this.sidecar.beat();
+    if (!beat || !beat.ready || beat.failing) return null;
+    return { session: conversation, pid: beat.pid, slot: sidecarSlot(conversation, s.stop_seq ?? 0), at: 0 };
+  }
+
+  /** The live registration of a session's listener (or Antigravity sidecar), read now. */
   private registrationOf(s: SessionRecord): Registration | null {
+    if (s.adapter === 'antigravity') return this.sidecarRegistration(s);
     const tool = this.toolId(s);
     return tool === null ? null : this.files.read(tool);
   }
@@ -1630,9 +1658,12 @@ export class Daemon {
 
   private listenerWaitOf(s: SessionRecord): Wait | null {
     if (s.status === 'DONE') return null;
+    // One message at a time: a sidecar's next slot exists once this one has been sent.
+    if (s.adapter === 'antigravity' && this.delivering.has(s.key)) return null;
     const reg = this.registrationOf(s);
     if (!reg) return null;
-    if (!s.listened) {
+    // (Not for a sidecar: when it goes, the session is simply answered at the PC again.)
+    if (!s.listened && s.adapter === 'claude-code') {
       s.listened = true;
       this.markDirty();
     }
@@ -1690,8 +1721,13 @@ export class Daemon {
     this.startDelivery(entry, w.listener.tool, w.listener.slot);
   }
 
+  /** Where a session's messages are written: its listener's inbox, or the Antigravity sidecar's. */
+  private outbox(sessionKey: string): ListenerFiles | SidecarFiles {
+    return sessionKey.startsWith('antigravity:') ? this.sidecar : this.files;
+  }
+
   private startDelivery(entry: HeldReply, tool: string, slot: string): void {
-    if (!this.files.deliver(tool, slot, entry.text)) {
+    if (!this.outbox(entry.session_key).deliver(tool, slot, entry.text)) {
       this.log.warn('delivery_not_written', { reply_id: entry.reply_id });
       this.queueAck({ reply_id: entry.reply_id, result: 'rejected', reason: 'no_such_wait' });
       return;
@@ -1727,8 +1763,15 @@ export class Daemon {
     if (this.held.size === 0 && this.delivering.size === 0 && ![...this.sessions.values()].some((s) => s.drop_notes?.length)) return;
     for (const [key, d] of [...this.delivering]) {
       const s = this.sessions.get(key);
-      if (!this.files.pending(d.tool, d.slot)) {
+      const sidecar = key.startsWith('antigravity:');
+      if (!this.outbox(key).pending(d.tool, d.slot)) {
         this.delivering.delete(key);
+        if (sidecar && this.sidecar.takeFailed(d.tool, d.slot)) {
+          this.notDelivered(d);
+          continue;
+        }
+        // The next message needs a new id for the phone to sign.
+        if (sidecar && s) s.stop_seq = (s.stop_seq ?? 0) + 1;
         if (d.notes) {
           if (s) {
             this.forgetDropNotes(s, d.notes);
@@ -1745,13 +1788,10 @@ export class Daemon {
         this.log.info('reply_delivered', { reply_id: d.reply_id, via: 'listener' });
         this.syncSoon();
       } else if (this.clock() > d.deadline) {
-        this.files.withdraw(d.tool, d.slot);
+        if (!sidecar) this.files.withdraw(d.tool, d.slot);
+        else if (!this.sidecar.withdraw(d.tool, d.slot) && this.clock() <= d.deadline + SENDING_GRACE_SECONDS * 1000) continue;
         this.delivering.delete(key);
-        // The files are on this PC either way; their message is kept and written again.
-        if (d.notes) continue;
-        this.queueAck({ reply_id: d.reply_id, result: 'rejected', reason: 'no_such_wait' });
-        this.log.warn('delivery_not_picked_up', { reply_id: d.reply_id });
-        this.syncSoon();
+        this.notDelivered(d);
       }
     }
     for (const [key, h] of [...this.held]) {
@@ -1768,6 +1808,14 @@ export class Daemon {
     }
     this.pumpDropNotes();
     if (this.cache.pending_acks.length > 0) this.syncSoon();
+  }
+
+  private notDelivered(d: Delivering): void {
+    // The files are on this PC either way; their message is kept and written again.
+    if (d.notes) return;
+    this.queueAck({ reply_id: d.reply_id, result: 'rejected', reason: 'no_such_wait' });
+    this.log.warn('delivery_not_picked_up', { reply_id: d.reply_id });
+    this.syncSoon();
   }
 
   // -------------------------------------------------------------------------
@@ -1790,6 +1838,7 @@ export class Daemon {
   private canTell(s: SessionRecord): boolean {
     if (s.status === 'DONE') return false;
     if (this.heldStopWait(s)) return true;
+    if (s.adapter === 'antigravity') return this.delivering.has(s.key) || !!this.registrationOf(s);
     if (s.adapter !== 'claude-code') return false;
     // A delivery in flight: its listener may have taken it and gone before we have looked again.
     if (this.delivering.has(s.key)) return true;
@@ -1831,7 +1880,7 @@ export class Daemon {
       }
       if (s.status === 'WORKING' || s.status === 'PERMISSION' || s.status === 'QUESTION' || this.delivering.has(s.key)) continue;
       const reg = this.registrationOf(s);
-      if (!reg || !this.files.deliver(reg.session, reg.slot, notes.join('\n\n'))) continue;
+      if (!reg || !this.outbox(s.key).deliver(reg.session, reg.slot, notes.join('\n\n'))) continue;
       s.turn_since = this.clock();
       this.wakeExpected.set(s.key, this.clock() + Daemon.WAKE_WINDOW_MS + DELIVERY_SECONDS * 1000);
       this.delivering.set(s.key, { reply_id: '', session_key: s.key, tool: reg.session, slot: reg.slot, deadline: this.clock() + DELIVERY_SECONDS * 1000, notes: notes.length });
@@ -1969,7 +2018,7 @@ export class Daemon {
         trusted,
         listened: s.listened === true || (tool !== null && this.files.everRegistered(tool)),
         ...(s.stop_mode ? { stopMode: s.stop_mode } : {}),
-        notWaiting: s.not_waiting === true,
+        notWaiting: s.not_waiting === true || (s.adapter === 'antigravity' && this.delivering.has(s.key)),
         quietSeconds: now - s.updated_at,
       });
       // Held back while its listener may still be starting; say it once that time is up.

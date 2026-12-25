@@ -7,6 +7,8 @@ import {
 import {
   installHooks as installAntigravity,
   uninstallHooks as uninstallAntigravity,
+  installSidecar,
+  uninstallSidecar,
 } from '@dashlamp/adapter-antigravity/install';
 import { prepareListener, writeListenerInfo, type PreparedListener } from '@dashlamp/adapter-claude-code/listener-setup';
 import type { CompanionCommand } from '@dashlamp/core';
@@ -521,6 +523,14 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
           io.out(a.changed ? `Antigravity hooks installed in ${a.hooksFile}.` : `Antigravity hooks already up to date in ${a.hooksFile}.`);
           if (a.wrappers.length > 0) io.out(`Antigravity runs them through these files (Windows): ${a.wrappers.join(', ')}`);
           if (a.backupPath) io.out(`Backup of the previous file: ${a.backupPath}`);
+          const side = installSidecar({
+            hooksFile: str(flags['hooks-file']),
+            sidecarPath: programFiles().antigravitySidecar,
+            ...(nodePath.resolve(home) !== nodePath.join(os.homedir(), '.dashlamp') ? { stateHome: nodePath.resolve(home) } : {}),
+          });
+          io.out(side.changed ? `Antigravity reply sidecar installed: ${side.sidecarFile}` : `Antigravity reply sidecar already up to date: ${side.sidecarFile}`);
+          if (side.backupPath) io.out(`Backup of the previous file: ${side.backupPath}`);
+          io.out(side.enabled ? 'Restart the Antigravity app to start it.' : `It is turned off in ${side.configFile}. Turn on "DashLamp replies" on the Automations page in Antigravity to use it.`);
         }
         return 0;
       } catch (e) {
@@ -538,6 +548,9 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
           const a = uninstallAntigravity({ hooksFile: str(flags['hooks-file']) });
           io.out(a.changed ? `Removed the DashLamp entry from ${a.hooksFile}.` : `No DashLamp entry in ${a.hooksFile}.`);
           if (a.removedWrappers.length > 0) io.out(`Removed ${a.removedWrappers.length} wrapper file(s): ${a.removedWrappers.join(', ')}`);
+          const side = uninstallSidecar({ hooksFile: str(flags['hooks-file']) });
+          io.out(side.changed ? `Removed the DashLamp reply sidecar (${side.sidecarFile}).` : 'No DashLamp reply sidecar to remove.');
+          if (side.backupPath) io.out(`Backup of the previous file: ${side.backupPath}`);
         }
         return 0;
       } catch (e) {

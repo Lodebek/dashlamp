@@ -233,7 +233,8 @@ describe.skipIf(!ON)('the session page on a phone, both ends real', () => {
     expect(box.height).toBeLessThanOrEqual(PHONE.height * 0.55);
     expect(box.width).toBeGreaterThan(PHONE.width * 0.85);
 
-    const link = conversation().locator('[data-file-link]');
+    // The agent may name the file more than once; the link to check is the one that carries its path.
+    const link = conversation().locator('[data-file-link][title*="pass4"]').first();
     await link.waitFor();
     expect(await link.innerText()).toBe(DECK);
     expect(await link.getAttribute('title')).toContain('pass4');

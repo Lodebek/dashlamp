@@ -323,3 +323,113 @@ export function hooksStatus(opts = {}) {
   }
   return { hooksFile, installed };
 }
+
+// ---------------------------------------------------------------------------
+// The sidecar (sidecar.mjs): the Antigravity app runs it, and it hands replies to conversations.
+//
+// It is one folder, <config folder>/sidecars/dashlamp/sidecar.json, and one entry,
+// sidecars.dashlamp, in <config folder>/config.json (global sidecars are off until enabled there
+// or on the app's Automations page). The config folder is the one the hooks file is in. Only that
+// folder's sidecar.json and that entry are written or removed.
+// ---------------------------------------------------------------------------
+
+export const SIDECAR_ID = 'dashlamp';
+export const SIDECAR_MARKER = '--dashlamp-sidecar';
+
+export function sidecarScriptPath() {
+  return fileURLToPath(new URL('./sidecar.mjs', import.meta.url));
+}
+
+export function sidecarPaths(hooksFile = defaultHooksPath()) {
+  const dir = path.dirname(hooksFile);
+  return { sidecarFile: path.join(dir, 'sidecars', SIDECAR_ID, 'sidecar.json'), configFile: path.join(dir, 'config.json') };
+}
+
+export function buildSidecar(opts = {}) {
+  return {
+    display_name: 'DashLamp replies',
+    description: 'Hands the replies you send from your devices to your Antigravity conversations.',
+    command: opts.node ?? process.execPath,
+    args: [opts.sidecarPath ?? sidecarScriptPath(), SIDECAR_MARKER],
+    restart_policy: 'always',
+    ...(opts.stateHome ? { env: { DASHLAMP_HOME: opts.stateHome } } : {}),
+  };
+}
+
+const isOurSidecar = (data) => Array.isArray(data.args) && data.args.includes(SIDECAR_MARKER);
+
+/** config.json and our entry in it, refusing a shape that writing would damage. */
+function readConfig(configFile) {
+  const config = read(configFile);
+  const all = config.data.sidecars;
+  if (all !== undefined && !isPlainObject(all)) throw new HooksFileError('MALFORMED', `"sidecars" in ${configFile} is not an object. Nothing was changed.`);
+  const entry = all?.[SIDECAR_ID];
+  if (entry !== undefined && !isPlainObject(entry)) throw new HooksFileError('MALFORMED', `"sidecars.${SIDECAR_ID}" in ${configFile} is not an object. Nothing was changed.`);
+  return { ...config, entry };
+}
+
+/** @param {{hooksFile?: string, sidecarPath?: string, node?: string, stateHome?: string, now?: Date}} opts */
+export function installSidecar(opts = {}) {
+  const { sidecarFile, configFile } = sidecarPaths(opts.hooksFile);
+  const now = opts.now ?? new Date();
+  // Both files are read, and refused if need be, before either is written.
+  const have = read(sidecarFile);
+  if (have.exists && !isOurSidecar(have.data)) throw new HooksFileError('NOT_OURS', `${sidecarFile} exists and was not written by DashLamp. Nothing was changed.`);
+  const config = readConfig(configFile);
+  const want = JSON.stringify(buildSidecar(opts), null, 2) + '\n';
+  let changed = false;
+  if (have.raw !== want) {
+    writeAtomic(sidecarFile, want);
+    changed = true;
+  }
+  let backupPath = null;
+  let enabled = config.entry?.enabled === true;
+  // Turned off by the person (enabled: false) stays off.
+  if (config.entry?.enabled === undefined) {
+    const data = config.data;
+    data.sidecars = { ...data.sidecars, [SIDECAR_ID]: { ...config.entry, enabled: true } };
+    backupPath = config.exists ? backup(configFile, config.raw, now) : null;
+    writeAtomic(configFile, JSON.stringify(data, null, 2) + '\n');
+    changed = true;
+    enabled = true;
+  }
+  return { sidecarFile, configFile, changed, enabled, backupPath };
+}
+
+/** @param {{hooksFile?: string, now?: Date}} opts */
+export function uninstallSidecar(opts = {}) {
+  const { sidecarFile, configFile } = sidecarPaths(opts.hooksFile);
+  const have = read(sidecarFile);
+  // Somebody else's sidecar of the same name keeps its file and its entry.
+  if (have.exists && !isOurSidecar(have.data)) return { sidecarFile, configFile, changed: false, backupPath: null };
+  const config = readConfig(configFile);
+  let changed = false;
+  let backupPath = null;
+  if (config.entry !== undefined) {
+    const data = config.data;
+    delete data.sidecars[SIDECAR_ID];
+    if (Object.keys(data.sidecars).length === 0) delete data.sidecars;
+    backupPath = backup(configFile, config.raw, opts.now ?? new Date());
+    writeAtomic(configFile, JSON.stringify(data, null, 2) + '\n');
+    changed = true;
+  }
+  if (have.exists) {
+    fs.unlinkSync(sidecarFile);
+    try {
+      fs.rmdirSync(path.dirname(sidecarFile));
+    } catch {
+      /* something else is in the folder; it stays */
+    }
+    changed = true;
+  }
+  return { sidecarFile, configFile, changed, backupPath };
+}
+
+/** @param {{hooksFile?: string}} opts */
+export function sidecarStatus(opts = {}) {
+  const { sidecarFile, configFile } = sidecarPaths(opts.hooksFile);
+  const have = read(sidecarFile);
+  const script = have.data.args?.[0];
+  const installed = have.exists && isOurSidecar(have.data) && typeof script === 'string' && fs.existsSync(script);
+  return { sidecarFile, configFile, installed, enabled: readConfig(configFile).entry?.enabled === true };
+}

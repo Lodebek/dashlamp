@@ -36,3 +36,23 @@ export declare function uninstallHooks(opts?: { hooksFile?: string; now?: Date }
   removedWrappers: string[];
 };
 export declare function hooksStatus(opts?: { hooksFile?: string }): { hooksFile: string; installed: boolean };
+
+export declare const SIDECAR_ID: string;
+export declare const SIDECAR_MARKER: string;
+export declare function sidecarScriptPath(): string;
+export declare function sidecarPaths(hooksFile?: string): { sidecarFile: string; configFile: string };
+export declare function buildSidecar(opts?: { sidecarPath?: string; node?: string; stateHome?: string }): Record<string, unknown>;
+export declare function installSidecar(opts?: { hooksFile?: string; sidecarPath?: string; node?: string; stateHome?: string; now?: Date }): {
+  sidecarFile: string;
+  configFile: string;
+  changed: boolean;
+  enabled: boolean;
+  backupPath: string | null;
+};
+export declare function uninstallSidecar(opts?: { hooksFile?: string; now?: Date }): {
+  sidecarFile: string;
+  configFile: string;
+  changed: boolean;
+  backupPath: string | null;
+};
+export declare function sidecarStatus(opts?: { hooksFile?: string }): { sidecarFile: string; configFile: string; installed: boolean; enabled: boolean };
